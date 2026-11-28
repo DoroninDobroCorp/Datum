@@ -58,21 +58,19 @@ def test_the_slicer_dies_with_the_worker_that_was_killed(tmp_path):
             worker.kill()
 
 
-def test_a_finished_run_leaves_no_guard_behind(tmp_path):
+def test_a_finished_run_leaves_no_guard_behind(tmp_path, monkeypatch):
     from datum.io import slicer
 
-    before = set(os.listdir("/proc"))
+    start_guard = slicer._orphan_guard
+    guards = []
+
+    def capture(group):
+        guard = start_guard(group)
+        guards.append(guard)
+        return guard
+
+    monkeypatch.setattr(slicer, "_orphan_guard", capture)
     done = slicer._run([sys.executable, "-c", "print('ok')"], tmp_path, 30)
     assert done.returncode == 0 and b"ok" in done.stdout
-    time.sleep(0.3)
-    mine = []
-    for pid in set(os.listdir("/proc")) - before:
-        if not pid.isdigit():
-            continue
-        try:
-            cmd = Path(f"/proc/{pid}/cmdline").read_bytes()
-        except OSError:
-            continue
-        if b"os.killpg(group" in cmd:
-            mine.append(pid)
-    assert not mine, "сторож обязан уйти вместе с отработавшим слайсером"
+    [guard] = guards
+    assert guard is not None and guard.poll() is not None, +        "сторож обязан уйти вместе с отработавшим слайсером"
