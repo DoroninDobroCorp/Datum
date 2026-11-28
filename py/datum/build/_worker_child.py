@@ -10,6 +10,10 @@ from datum.build.worker import _child
 
 
 def _run(payload: bytes):
+    # Ссылки на операции восстанавливаются после загрузки общего реестра:
+    # при прямом импорте отдельных ops_* возможен цикл.
+    import datum.tools.ops  # noqa: F401
+
     fn, args, kwargs = pickle.loads(payload)
     return fn(*args, **kwargs)
 

@@ -13,10 +13,8 @@ decide when it is done.
 Datum is built for the agent. Its operations are the agent's tools; checks
 report a reason in words, not just "red"; the window is a shared workspace
 where the agent sees what you see and can show you a part, a section or the
-place where two parts collide. It is designed around
-[Claude Code](https://claude.com/claude-code): it is docked in the window and
-gets the design rules as a skill. Without an agent Datum is a library and a
-set of commands, not an editor.
+place where two parts collide. Codex and [Claude Code](https://claude.com/claude-code)
+run in the window with the same Datum operations and design guidance.
 
 ![Datum: robot arm simulation with a load map and checks](docs/media/demo.gif)
 
@@ -93,10 +91,9 @@ The built-in Claude Code gets:
   project by several agents, one topic each;
 - the project's decision log, summarised for every new session.
 
-Which agent to use is up to you: any MCP-capable agent connects to the same
-operations with `datum mcp --stdio`. But the window, the skill, the critic and
-the hooks are built for Claude Code, and that is where Datum works at full
-strength.
+Codex gets the same MCP operations and design guidance. The critic and hooks
+are supplied by the Claude Code plugin. Other MCP-capable agents connect with
+`datum mcp --stdio`.
 
 ## Installation
 
