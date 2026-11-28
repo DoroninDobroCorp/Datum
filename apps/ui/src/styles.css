@@ -1006,6 +1006,7 @@ button.chip:hover:not(:disabled) { color: var(--accent-bright); border-color: va
 .agent-intro-text { flex: 1; min-width: 0; }
 .agent-intro-title { font-size: 14px; font-weight: 600; color: var(--bright); }
 .agent-intro-sub { margin-top: 3px; color: var(--dim); line-height: 1.5; }
+.agent-starts { display: flex; flex-wrap: wrap; gap: 6px; }
 
 /* ======================================================= строка состояния */
 .status {

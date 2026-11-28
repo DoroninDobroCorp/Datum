@@ -11,7 +11,7 @@
  * гасится. Прежде оболочка перезапускалась целиком, и окно на секунду
  * пропадало с экрана.
  */
-import { app, BrowserWindow, dialog, ipcMain, Menu, screen } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, screen, shell } from "electron";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
@@ -54,6 +54,23 @@ let quitting = false;
 ipcMain.handle("datum:endpoint", () => {
   if (!handshake) throw new Error("сервер ещё не готов");
   return { token: handshake.token, project: handshake.project };
+});
+
+ipcMain.handle("datum:open-assembly-guide", async (event, project: unknown) => {
+  if (!win || event.senderFrame !== win.webContents.mainFrame ||
+      !handshake || switching || project !== handshake.project) {
+    return "проект сменился";
+  }
+  try {
+    const root = fs.realpathSync(handshake.project);
+    const guide = path.join(root, "output", "guide", "index.html");
+    if (fs.realpathSync(guide) !== guide || !fs.lstatSync(guide).isFile()) {
+      return "ожидался обычный HTML-файл в каталоге проекта";
+    }
+    return await shell.openPath(guide);
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
 });
 
 // Выбор файла. Диалог открывает ОС, окно не получает ни списка каталогов, ни
@@ -356,21 +373,25 @@ ipcMain.on("datum:layout:save", (_event, data: unknown) => saveLayout(data));
 // Мост до системного `claude`. Поверхность узкая нарочно: окно исполняет код,
 // собранный из исходников проекта, и чем меньше ему доступно, тем меньше цена
 // ошибки в нём.
-ipcMain.handle("datum:agent:start", (_event, size: { cols: number; rows: number }) => {
+ipcMain.handle("datum:agent:start", (_event, size: { cols: number; rows: number; provider?: unknown }) => {
   if (!handshake) return { ok: false, error: "сервер ещё не готов" };
+  if (size.provider !== undefined && size.provider !== "codex" && size.provider !== "claude") {
+    return { ok: false, error: "выберите Codex или Claude Code" };
+  }
   return agent.start(
     { port: handshake.port, token: handshake.token, project: handshake.project },
     size,
     (chunk) => win?.webContents.send("datum:agent:data", chunk),
     (code) => win?.webContents.send("datum:agent:exit", code),
+    size.provider,
   );
 });
-ipcMain.handle("datum:agent:status", () => ({ running: agent.running }));
+ipcMain.handle("datum:agent:status", () => ({ running: agent.running, provider: agent.activeProvider }));
 // Сколько контекста занято у идущего `claude` — число для строки состояния
 // (из журнала его сессии; текст разговора окну не отдаётся). Минута запаса на
 // расхождение часов записи: журнал, не тронутый с запуска, — прошлая сессия.
 ipcMain.handle("datum:agent:context", () => {
-  if (!agent.running || !handshake) return null;
+  if (agent.activeProvider !== "claude" || !handshake) return null;
   return contextSize(handshake.project, agent.startedAt - 60_000);
 });
 ipcMain.on("datum:agent:write", (_event, data: string) => agent.write(data));
@@ -484,7 +505,7 @@ async function createWindow(): Promise<void> {
     const answer = dialog.showMessageBoxSync(win, {
       type: "question",
       title: "Datum",
-      message: "Claude Code ещё работает",
+      message: "Агент ещё работает",
       detail: "Закрытие окна остановит его. Проект останется на диске, разговор " +
         "можно будет продолжить командой /resume.",
       buttons: ["Закрыть и остановить", "Остаться"],

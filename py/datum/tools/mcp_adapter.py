@@ -10,13 +10,14 @@ from __future__ import annotations
 import sys
 
 from mcp.server.mcpserver import MCPServer
+from mcp_types import ToolAnnotations
 
 from datum.tools.registry import OPS
 
 __all__ = ["build_server", "INSTRUCTIONS", "ARG_ERROR"]
 
 INSTRUCTIONS = """\
-Datum — инструмент проектирования деталей для 3D-печати.
+Datum — инструмент проектирования печатных, деревянных и металлических изделий.
 
 Устройство проекта: params/base.yaml (параметры с происхождением), parts/*.py
 (скрипты деталей), lib/ (общие помощники: from lib.gears import involute),
@@ -52,6 +53,11 @@ assembly.yaml (порядок сборки и способ постановки)
     axis, origin, range), и проверка хода выводится сама.
   * Ориентация печати — у детали: @part(..., print_up="+X"). Проверки
     печатности берут её сами и НЕ выбирают; не записана — спросите человека.
+  * Для дерева и металла объявляйте @part(..., stock=Stock(...)) в сборочных
+    координатах. Связанные с раскроем размеры берите из параметров проекта.
+    В bom видно, что заготовить, а в assembly_guide — порядок, инструменты,
+    крепёж и проверки шагов из assembly.yaml. Замеры, блокирующие раскрой,
+    оставляйте явно помеченными assumed с blocking: true.
   * Строите по фазам — и после каждой смотрите part_view (четыре вида в PNG,
     приходят прямо в ответе) и показываете человеку, прежде чем идти дальше.
   * Файл для слайсера — export (3MF/STL в позе печати, с рецептом). «Не готов
@@ -85,6 +91,9 @@ def build_server(name: str = "datum", version: str = "0.1.0") -> MCPServer:
         # `_agent_tool`. Схема аргументов по-прежнему выводится из сигнатуры.
         server.add_tool(_agent_tool(routed_callable(spec, endpoint), endpoint),
                         name=spec.name, title=spec.title, description=spec.description,
+                        annotations=ToolAnnotations(readOnlyHint=spec.danger == "safe",
+                                                    destructiveHint=spec.danger == "destructive",
+                                                    openWorldHint=False),
                         structured_output=False)
         # `add_tool` сервера инструмент не возвращает — берём у распорядителя.
         _strict(server._tool_manager.get_tool(spec.name))

@@ -69,6 +69,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -96,13 +97,14 @@ DEFAULT_EXPLODE_GAP = 25.0
 METHODS = ("rigid", "snap")
 
 #: Ключи уточнений, общие и особые для каждого способа.
-COMMON_KEYS = frozenset({"insert", "distance", "method"})
+COMMON_KEYS = frozenset({"insert", "distance", "method", "instructions", "tools",
+                         "hardware", "verify", "view", "frame"})
 RIGID_KEYS = frozenset({"tolerance"})
 SNAP_KEYS = frozenset({"snap_vol"})
 
 #: Ключи верхнего уровня. Незнакомый отвергается: `joint:` вместо `joints:`
 #: иначе молча не значил бы ничего, и подвижное звено осталось бы непроверенным.
-TOP_KEYS = ("order", "parts", "joints", "explode")
+TOP_KEYS = ("order", "parts", "joints", "explode", "intro", "prepare", "finish")
 
 #: Виды шарниров (совпадение с `checks.motion.JOINT_KINDS` закреплено тестом).
 JOINT_KINDS = ("revolute", "prismatic")
@@ -130,6 +132,12 @@ class Step:
     method: str = "rigid"
     #: Для защёлки: сколько материала продавить задумано, мм³.
     snap_vol: float = 0.0
+    instructions: tuple[str, ...] = ()
+    tools: tuple[str, ...] = ()
+    hardware: dict[str, int] = field(default_factory=dict)
+    verify: str = ""
+    view: str = "front-right"
+    frame: str = "assembly"
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,6 +165,9 @@ class Assembly:
     steps: dict[str, Step] = field(default_factory=dict)
     explode_gap: float = DEFAULT_EXPLODE_GAP
     joints: dict[str, Joint] = field(default_factory=dict)
+    intro: str = ""
+    prepare: tuple[str, ...] = ()
+    finish: tuple[str, ...] = ()
 
     # ------------------------------------------------------------------ чтение
     @staticmethod
@@ -212,12 +223,23 @@ class Assembly:
             raise AssemblyError(f"{where}: joints должен быть отображением имя детали → шарнир")
         joints = {name: _joint(name, spec, order, where) for name, spec in joints_raw.items()}
 
-        return Assembly(order=order, steps=steps, explode_gap=gap, joints=joints)
+        intro = raw.get("intro", "")
+        if not isinstance(intro, str):
+            raise AssemblyError(f"{where}: intro — текст")
+        return Assembly(order=order, steps=steps, explode_gap=gap, joints=joints, intro=intro.strip(),
+                        prepare=_texts(raw.get("prepare", []), f"{where}: prepare"),
+                        finish=_texts(raw.get("finish", []), f"{where}: finish"))
 
     # --------------------------------------------------------------- свойства
     @property
     def empty(self) -> bool:
         return not self.order
+
+    def hardware_totals(self) -> dict[str, int]:
+        totals: Counter[str] = Counter()
+        for step in self.steps.values():
+            totals.update(step.hardware)
+        return dict(totals)
 
     def unlisted(self, parts: list[str] | set[str]) -> list[str]:
         """Детали проекта, не попавшие в порядок сборки.
@@ -293,6 +315,12 @@ class Assembly:
 
 
 # ------------------------------------------------------------------ разбор
+def _texts(raw: Any, field_name: str) -> tuple[str, ...]:
+    if not isinstance(raw, list) or not all(isinstance(item, str) and item.strip() for item in raw):
+        raise AssemblyError(f"{field_name} — список непустых строк")
+    return tuple(item.strip() for item in raw)
+
+
 def _step(name: str, raw: Any, where: str) -> Step:
     if not isinstance(raw, dict):
         raise AssemblyError(f"{where}: уточнения для {name!r} должны быть словарём")
@@ -345,6 +373,24 @@ def _step(name: str, raw: Any, where: str) -> Step:
                 f"насколько тугой должна быть защёлка")
         snap_vol = _positive(raw["snap_vol"], f"{name}.snap_vol", where)
 
+    instructions = _texts(raw.get("instructions", []), f"{where}: {name}.instructions")
+    tools = _texts(raw.get("tools", []), f"{where}: {name}.tools")
+    hardware = raw.get("hardware", {})
+    if not isinstance(hardware, dict) or not all(
+        isinstance(item, str) and item.strip() and type(count) is int and count > 0
+        for item, count in hardware.items()
+    ):
+        raise AssemblyError(f"{where}: {name}.hardware — словарь крепёж → количество (целое > 0)")
+    verify = raw.get("verify", "")
+    if not isinstance(verify, str):
+        raise AssemblyError(f"{where}: {name}.verify — текст проверки")
+    view = raw.get("view", "front-right")
+    frame = raw.get("frame", "assembly")
+    if view not in ("front-right", "rear-left"):
+        raise AssemblyError(f"{where}: {name}.view — front-right или rear-left")
+    if frame not in ("assembly", "step"):
+        raise AssemblyError(f"{where}: {name}.frame — assembly или step")
+
     return Step(
         part=name,
         insert=insert,
@@ -352,6 +398,12 @@ def _step(name: str, raw: Any, where: str) -> Step:
         tolerance=_positive(raw.get("tolerance", DEFAULT_TOLERANCE), f"{name}.tolerance", where),
         method=method,
         snap_vol=snap_vol,
+        instructions=instructions,
+        tools=tools,
+        hardware=hardware,
+        verify=verify.strip(),
+        view=view,
+        frame=frame,
     )
 
 

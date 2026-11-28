@@ -21,6 +21,9 @@ dependencies = [
     "pydantic>=2.9,<3",
     "typing-extensions>=4.12",
     "pyyaml>=6",
+    # На macOS операции запускаются в новом Python из-за системных потоков
+    # после fork. Cloudpickle передаёт локальные замыкания заданий.
+    "cloudpickle>=3.1,<4; sys_platform == 'darwin'",
     # Решатель упругости: чистый Python поверх numpy/scipy, 178 КБ. Нужен
     # проверкам `flexure_force_fem` и `insertion_force`, то есть входит в
     # каталог — значит не опция.

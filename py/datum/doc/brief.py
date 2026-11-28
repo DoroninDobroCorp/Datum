@@ -46,7 +46,8 @@ def _parts(root: Path) -> list[tuple[str, bool]]:
         except OSError:
             continue
         for m in _PART.finditer(text):
-            found.append((m.group(1), "printed=False" not in m.group(2).replace(" ", "")))
+            options = m.group(2).replace(" ", "")
+            found.append((m.group(1), "printed=False" not in options and "stock=" not in options))
     return found
 
 

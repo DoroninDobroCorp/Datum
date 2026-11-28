@@ -297,7 +297,9 @@ def create_app(project: str | Path, *, security: ServerSecurity | None = None,
         # попадают в журналы и историю, а токен — это ключ от сервера.
         try:
             first = await asyncio.wait_for(ws.receive_json(), timeout=10.0)
-        except (asyncio.TimeoutError, Exception):
+        except WebSocketDisconnect:
+            return
+        except (TimeoutError, ValueError, TypeError):
             await ws.close(code=4401, reason="не дождались токена")
             return
         # Первый кадр обязан быть объектом: `[]` или строка давали

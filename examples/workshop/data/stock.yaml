@@ -1,0 +1,6 @@
+kerf_mm: 3
+trim_mm: 5
+sections:
+  38x70:
+    - {id: A1, length_mm: 430, width_mm: 38, thickness_mm: 70, status: confirmed}
+    - {id: A2, length_mm: 970, status: historical}

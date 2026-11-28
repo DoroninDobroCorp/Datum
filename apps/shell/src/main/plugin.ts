@@ -16,7 +16,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { repoRoot } from "./paths";
+import { pythonExe, repoRoot } from "./paths";
 
 export const pluginDir = path.join(repoRoot, "plugin");
 
@@ -32,7 +32,7 @@ export function pluginSkills(dir: string = pluginDir): string[] {
 }
 
 /** Аргументы `claude` для окна — или отказ, если плагина нет. */
-export function agentArgs(config: string, dir: string = pluginDir): { ok: true; args: string[] } | { ok: false; error: string } {
+export function agentArgs(config: string, dir: string = pluginDir, env = process.env): { ok: true; args: string[] } | { ok: false; error: string } {
   if (!fs.existsSync(path.join(dir, ".claude-plugin", "plugin.json")) || !pluginSkills(dir).includes("datum")) {
     return {
       ok: false,
@@ -40,5 +40,29 @@ export function agentArgs(config: string, dir: string = pluginDir): { ok: true; 
         "без него агент не знал бы правил работы с проектом",
     };
   }
-  return { ok: true, args: ["--mcp-config", config, "--plugin-dir", dir] };
+  const args = ["--mcp-config", config, "--plugin-dir", dir];
+  if (env.DATUM_CLAUDE_MODEL) args.push("--model", env.DATUM_CLAUDE_MODEL);
+  if (env.DATUM_CLAUDE_EFFORT) args.push("--effort", env.DATUM_CLAUDE_EFFORT);
+  return { ok: true, args };
+}
+
+/** Overrides for this Codex process, including MCP for the open Datum project. */
+export function codexArgs(project: string, handshake: string, env = process.env): string[] {
+  const args = ["-C", project, "-s", "workspace-write"];
+  const skill = path.join(pluginDir, "skills", "datum", "SKILL.md");
+  const instructions = [
+    "Ты работаешь в открытом проекте Datum. Прочитай руководство " + skill,
+    "и релевантные файлы references рядом с ним. Используй MCP datum для сборки и проверок.",
+    "Для дерева и металла объявляй размеры Stock из параметров проекта.",
+    "Генерируй инструкцию через assembly_guide после проверки сборки и ведомости.",
+  ].join(" ");
+  const mcp = `{ command = ${JSON.stringify(pythonExe)}, args = ["-m", "datum.cli", "mcp", "--stdio"], `
+    + `env = { DATUM_HANDSHAKE = ${JSON.stringify(handshake)} }, `
+    + "enabled = true, required = true, startup_timeout_sec = 30, tool_timeout_sec = 1800 }";
+  args.push("-c", `mcp_servers.datum=${mcp}`, "-c", `developer_instructions=${JSON.stringify(instructions)}`);
+  if (env.DATUM_CODEX_MODEL) args.push("-m", env.DATUM_CODEX_MODEL);
+  if (env.DATUM_CODEX_EFFORT) {
+    args.push("-c", `model_reasoning_effort=${JSON.stringify(env.DATUM_CODEX_EFFORT)}`);
+  }
+  return args;
 }

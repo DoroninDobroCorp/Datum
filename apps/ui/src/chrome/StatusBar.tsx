@@ -73,7 +73,7 @@ export function StatusBar() {
 
   return (
     <footer className="status">
-      <button className="status-item" title="Системный claude в окне проекта" onClick={askAgent}>
+      <button className="status-item" title="Агент в окне проекта" onClick={askAgent}>
         <span className={`led ${state.tone}`} /> Агент
         <span className="status-dim">{state.text}</span>
       </button>

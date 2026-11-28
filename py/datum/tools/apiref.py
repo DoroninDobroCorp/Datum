@@ -41,7 +41,7 @@ SECTIONS: tuple[tuple[str, str], ...] = (
 )
 
 #: datum.build — то, что зовёт скрипт детали; остальное служебное.
-FOR_SCRIPTS = ("part", "mechanism", "P", "bed", "bed_centre", "centre_on_bed", "draft",
+FOR_SCRIPTS = ("part", "Stock", "mechanism", "P", "bed", "bed_centre", "centre_on_bed", "draft",
                "imported", "project_root")
 
 HEADER = """\

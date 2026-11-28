@@ -7,8 +7,9 @@ from datum.build.mechanism import MECHANISMS, MechanismDef, clear_mechanisms, me
 from datum.build.part import (PARTS, BuildResult, PartDef, build_part, clear_parts,
                               part)
 from datum.build.place import bed_centre, centre_on_bed
+from datum.fab.stock import Stock
 
-__all__ = ["P", "part", "PartDef", "BuildResult", "build_part", "PARTS",
+__all__ = ["P", "part", "PartDef", "Stock", "BuildResult", "build_part", "PARTS",
            "clear_parts", "use_params", "active_params", "NoParamsError",
            "use_project", "project_root", "bed", "draft", "centre_on_bed", "bed_centre",
            "imported", "imported_names", "ImportedError",

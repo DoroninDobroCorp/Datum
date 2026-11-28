@@ -12,12 +12,32 @@
 # Ошибку, которую из dmenu не увидеть, показывает уведомление.
 set -euo pipefail
 
-self=$(readlink -f "${BASH_SOURCE[0]}")
+absolute() {
+  local target="$1" dir
+  while [[ -L "$target" ]]; do
+    dir=$(cd -P "$(dirname "$target")" && pwd)
+    target=$(readlink "$target")
+    [[ "$target" = /* ]] || target="$dir/$target"
+  done
+  if [[ -d "$target" ]]; then
+    (cd -P "$target" && pwd)
+  else
+    printf '%s/%s\n' "$(cd -P "$(dirname "$target")" && pwd)" "$(basename "$target")"
+  fi
+}
+
+self=$(absolute "${BASH_SOURCE[0]}")
 root=$(cd "$(dirname "$self")/.." && pwd)
 python="$root/.venv/bin/python"
-electron="$root/node_modules/electron/dist/electron"
 main="$root/apps/shell/dist/main/main.js"
-state="${XDG_STATE_HOME:-$HOME/.local/state}/datum"
+if [[ "$(uname -s)" = Darwin ]]; then
+  default_state="$HOME/Library/Logs"
+  electron="$root/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron"
+else
+  default_state="$HOME/.local/state"
+  electron="$root/node_modules/electron/dist/electron"
+fi
+state="${XDG_STATE_HOME:-$default_state}/datum"
 
 fail() {
   echo "datum: $1" >&2
@@ -29,42 +49,47 @@ fail() {
 
 # Архив проекта — окно: распакует его оболочка той же операцией `unpack`.
 archive=""
-if [[ $# -gt 0 && -f "$1" && "${1,,}" == *.datum ]]; then
-  archive=$(readlink -f "$1")
+if [[ $# -gt 0 && -f "$1" && "$1" == *.[dD][aA][tT][uU][mM] ]]; then
+  archive=$(absolute "$1")
 fi
 
 # Первый аргумент — не каталог и не архив: это команда CLI (check, init, --help…).
+[[ -x "$python" ]] || fail "нет окружения Python: $python"
 if [[ $# -gt 0 && -z "$archive" && ! -d "$1" ]]; then
-  [[ -x "$python" ]] || fail "нет окружения Python: $python"
   exec "$python" -m datum.cli "$@"
 fi
 
-project=()
 if [[ -n "$archive" ]]; then
-  project=("$archive")
+  set -- "$archive"
 elif [[ $# -gt 0 ]]; then
-  dir=$(readlink -f "$1")
+  dir=$(absolute "$1")
   [[ -f "$dir/datum.toml" ]] || fail "$dir — не проект Datum: нет datum.toml. Новый проект: datum init $dir"
-  project=("$dir")
+  set -- "$dir"
 fi
 
 [[ -x "$electron" ]] || fail "нет Electron: запустите scripts/bootstrap.sh в $root"
 [[ -f "$main" ]] || fail "окно не собрано: npm run build в $root"
 
-mkdir -p "$state"
 log="$state/window.log"
-# Журнал не растёт без конца: больше LOG_MAX — уезжает в window.1.log (тот —
-# в window.2.log) при запуске. Журнал упавшего запуска так переживает и
-# следующий запуск, и ещё один (идея из cadcraft). Окно, уже работающее,
-# пишет в переименованный файл — его вывод не теряется.
-LOG_MAX=$((4 * 1024 * 1024))
-if [[ -f "$log" ]] && (( $(stat -c %s "$log") > LOG_MAX )); then
-  [[ -f "$state/window.1.log" ]] && mv -f "$state/window.1.log" "$state/window.2.log"
-  mv -f "$log" "$state/window.1.log"
-fi
-{ echo; echo "=== $(date '+%F %T') datum ${project[*]:-}"; } >>"$log"
 cd "$root"
-setsid -f "$electron" "$main" "${project[@]}" >>"$log" 2>&1 </dev/null
+"$python" - "$log" "$electron" "$main" "$@" <<'PY'
+from datetime import datetime
+from pathlib import Path
+import subprocess
+import sys
+
+log = Path(sys.argv[1])
+log.parent.mkdir(parents=True, exist_ok=True)
+if log.is_file() and log.stat().st_size > 4 * 1024 * 1024:
+    previous = log.with_name("window.1.log")
+    if previous.is_file():
+        previous.replace(log.with_name("window.2.log"))
+    log.replace(previous)
+with log.open("a", encoding="utf-8") as stream:
+    print(f"\n=== {datetime.now():%F %T} datum {' '.join(sys.argv[4:])}", file=stream, flush=True)
+    subprocess.Popen(sys.argv[2:], stdin=subprocess.DEVNULL, stdout=stream,
+                     stderr=subprocess.STDOUT, start_new_session=True)
+PY
 if [[ -t 1 ]]; then
-  echo "Datum открывается${project:+: ${project[0]}}. Журнал окна: $log"
+  echo "Datum открывается${1:+: $1}. Журнал окна: $log"
 fi

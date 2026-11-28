@@ -18,6 +18,7 @@ from typing import Any
 
 from datum.build.context import use_params
 from datum.doc.params import ParamRegistry
+from datum.fab.stock import Stock
 from datum.geom.guard import Expect, GuardError, GuardMode, checkpoint
 from datum.geom.solid import Solid
 from datum.geom.topology import TopologyReport
@@ -169,13 +170,15 @@ class PartDef:
     printed: bool = True
     #: Настройки печати детали (`datum.fab.settings`): стенки, заполнение…
     print_cfg: dict | None = None
+    stock: Stock | None = None
 
 
 def part(name: str, *, color: str = "#9aa4b2", print_up: str = "",
          expect: Expect | None = None,
          zones: Callable[[], dict] | None = None,
-         printed: bool = True,
+         printed: bool | None = None,
          print: dict | None = None,                 # noqa: A002 — так его пишет скрипт
+         stock: Stock | None = None,
          ) -> Callable[[Callable[..., Solid]], Callable[..., Solid]]:
     """Объявить деталь. Возвращает исходную функцию — её можно звать и напрямую.
 
@@ -206,7 +209,16 @@ def part(name: str, *, color: str = "#9aa4b2", print_up: str = "",
     (`datum.fab`, для симуляции) и они же уходят в слайсер при `slice`.
     Значение — число или имя параметра (`"INFILL_GEAR"`): тогда развёртка
     гоняет и его. Ключи — `datum.fab.settings.SETTING_KEYS`.
+
+    `stock=Stock(...)` объявляет деревянную или металлическую заготовку для
+    ведомости раскроя. Поза и настройки печати к ней не применяются.
     """
+    if stock is not None and not isinstance(stock, Stock):
+        raise ValueError(f"деталь {name!r}: stock — объект Stock")
+    if printed is None:
+        printed = stock is None
+    if stock is not None and (printed or print is not None or print_up):
+        raise ValueError(f"деталь {name!r}: у stock не должно быть настроек печати")
     if print is not None:
         from datum.fab.settings import SETTING_KEYS
 
@@ -242,7 +254,8 @@ def part(name: str, *, color: str = "#9aa4b2", print_up: str = "",
         PARTS[name] = PartDef(name=name, fn=fn, color=color, print_up=print_up,
                               expect=expect or Expect(), doc=(fn.__doc__ or "").strip(),
                               zones=zones, printed=printed,
-                              print_cfg=dict(print) if print is not None else None)
+                              print_cfg=dict(print) if print is not None else None,
+                              stock=stock)
         return fn
 
     return wrap

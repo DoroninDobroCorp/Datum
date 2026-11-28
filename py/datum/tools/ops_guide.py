@@ -1,35 +1,22 @@
-"""Сборочная инструкция в картинках — из порядка `assembly.yaml`.
-
-Откуда. Трижды владелец просил «HTML-инструкцию по сборке в картинках», и
-агент каждый раз писал свой рендер на один раз (аудит 2026-11-21, §7.6).
-Порядок сборки и направления вставки в проекте уже записаны — из них выводятся
-проверки собираемости; из них же выводится и инструкция.
-
-Шаг — одна деталь порядка. На картинке слева «до»: уже собранное серым, новая
-деталь цветом, отведённая ПРОТИВ вставки, и стрелка, куда она идёт; справа
-«после»: деталь на месте. Кадр и масштаб — одни на все шаги, иначе шаги не
-читаются как последовательность.
-
-Чего здесь нет: крепежа шага (винты, клей) Datum не знает — в порядке сборки
-только детали; покупная деталь попадает в инструкцию, когда она объявлена
-деталью (`printed=False`) и стоит в порядке.
-"""
+"""Сборочная инструкция по геометрии и операциям из assembly.yaml."""
 
 from __future__ import annotations
 
-import html
+import fcntl
 from io import BytesIO
 from typing import Annotated, Any
 
-from datum.tools.ops import Project, _err, _guard, open_project
+from datum.tools.guide_page import cut_csv, image_uri, page as guide_page
+from datum.tools.ops_base import Project, _err, _guard, open_project
 from datum.tools.registry import Arg, op
 
 __all__ = ["assembly_guide"]
 
 #: Уже собранное — серым, чтобы новая деталь читалась с первого взгляда.
-PLACED_COLOUR = "#6f7785"
+PLACED_COLOUR = "#9099a2"
 #: Новая деталь шага, когда её собственный цвет серый или не задан.
 NEW_COLOUR = "#f2a93b"
+PAPER = (243, 244, 238)
 #: На сколько деталь отведена на картинке «до» — доля её наибольшего размера.
 LIFT_SHARE = 0.7
 #: …но не меньше этого, мм: мелкую шайбу иначе не видно отдельно от места.
@@ -48,9 +35,9 @@ def _is_grey(colour: str) -> bool:
     return max(r, g, b) - min(r, g, b) < 40
 
 
-def _step_text(n: int, name: str, step, printed: bool, joint) -> str:
+def _step_text(n: int, name: str, step, bought_part: bool) -> str:
     """Что сделать на шаге — одной-двумя фразами."""
-    bought = "" if printed else " (покупная или готовая деталь)"
+    bought = " (покупная или готовая деталь)" if bought_part else ""
     if n == 1:
         text = f"Основание — «{name}»{bought}. Положите его перед собой: в него встаёт остальное."
     elif step is None or not step.insert:
@@ -66,60 +53,23 @@ def _step_text(n: int, name: str, step, printed: bool, joint) -> str:
             text = f"Вставьте «{name}»{bought} {way} до упора: деталь входит свободно, без усилия."
         if len(step.insert) > 1:
             text += f" Можно и иначе: {', '.join(k.upper() for k in step.insert[1:])}."
-    if joint is not None:
-        lo, hi = joint.limits
-        text += (f" После установки деталь {'поворачивается' if joint.kind == 'revolute' else 'ходит'}"
-                 f" в пределах {lo:g}…{hi:g} {'°' if joint.kind == 'revolute' else 'мм'} — "
-                 f"проверьте рукой, что ход свободен.")
     return text
 
 
-def _page(title: str, steps: list[dict], unlisted: list[str]) -> str:
-    """Самодостаточная страница: картинки лежат рядом, сети не нужно."""
-    esc = html.escape
-    items = "\n".join(
-        f'<section><h2>Шаг {s["n"]} из {len(steps)}. {esc(s["part"])}</h2>'
-        f'<p>{esc(s["text"])}</p>'
-        f'<img src="{esc(s["file"])}" alt="Шаг {s["n"]}: {esc(s["part"])}"></section>'
-        for s in steps)
-    tail = ""
-    if unlisted:
-        tail = ("<section><h2>Не вошло в порядок сборки</h2><p>"
-                + esc(", ".join(unlisted)) + " — этих деталей нет в <code>order</code> "
-                "файла assembly.yaml, и шага у них нет.</p></section>")
-    return f"""<!doctype html>
-<html lang="ru"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{esc(title)} — сборка</title>
-<style>
-  :root {{ color-scheme: light dark; }}
-  body {{ font: 16px/1.5 system-ui, sans-serif; max-width: 960px; margin: 0 auto;
-         padding: 24px 16px 64px; background: #16181d; color: #e6e8ec; }}
-  h1 {{ font-size: 26px; margin: 0 0 4px; }}
-  h2 {{ font-size: 19px; margin: 0 0 6px; }}
-  p {{ margin: 0 0 12px; }}
-  .lead {{ color: #9aa4b2; margin-bottom: 28px; }}
-  section {{ border-top: 1px solid #2c313a; padding: 22px 0 6px; break-inside: avoid; }}
-  img {{ width: 100%; height: auto; border-radius: 6px; display: block; }}
-  code {{ font-family: ui-monospace, monospace; }}
-  @media print {{ body {{ background: #fff; color: #000; }} .lead {{ color: #444; }} }}
-</style></head><body>
-<h1>{esc(title)}: сборка</h1>
-<p class="lead">Шагов: {len(steps)}. Серым — то, что уже собрано; цветом — деталь шага.
-Слева — куда она идёт, справа — как стоит.</p>
-{items}
-{tail}
-</body></html>
-"""
+def _joint_note(joint) -> str:
+    lo, hi = joint.limits
+    motion = "поворачивается" if joint.kind == "revolute" else "ходит"
+    unit = "°" if joint.kind == "revolute" else "мм"
+    return (f"Деталь {motion} в пределах {lo:g}…{hi:g} {unit}. "
+            "Проверьте рукой, что ход свободен.")
 
 
 @op("assembly_guide", cli_name="guide", group="сборка", isolate=True, danger="mutates",
     title="Сборочная инструкция в картинках",
-    summary=("Сделать инструкцию по сборке из порядка assembly.yaml: на каждый шаг — "
-             "картинка «до» (собранное серым, новая деталь цветом, отведена против "
-             "вставки, стрелка) и «после», с подписью, что сделать (вставить, вдавить до "
-             "щелчка). Пишет output/guide/step-NN.png и index.html — открыть в браузере "
-             "или напечатать. Крепежа Datum не знает: в инструкции только детали порядка."))
+    summary=("Инструкция из порядка assembly.yaml с картинками до и после установки. "
+             "Включает раскрой для Stock, подготовку, инструкции шага, инструменты, "
+             "крепёж и контроль по месту. Записывает автономный output/guide/index.html, "
+             "картинки шагов и cut-list.csv при наличии заготовок."))
 async def assembly_guide(
     project: Project,
     title: Annotated[str, Arg(help="заголовок страницы; пусто — имя проекта")] = "",
@@ -129,6 +79,8 @@ async def assembly_guide(
         from PIL import Image
 
         from datum.checks.motion import direction as parse_direction
+        from datum.fab.cut_plan import plan
+        from datum.fab.stock import cut_rows
         from datum.geom.convert import vertices_faces
         from datum.io.export import _atomic_bytes
         from datum.viz.render import render_views
@@ -138,10 +90,14 @@ async def assembly_guide(
         if not order:
             return _err("порядок сборки не записан: в assembly.yaml нет order (детали в том "
                         "порядке, в каком их ставят) — инструкцию вывести не из чего")
-        built = pr.build(order)
+        stock_parts = [name for name, part in pr.parts.items() if part.stock]
+        built = pr.build(list(dict.fromkeys([*order, *stock_parts])))
         broken = [r.line() for r in built.values() if not r.ok]
         if broken:
             return _err("не собрались детали:\n" + "\n".join(broken))
+        cut = cut_rows(pr, built)
+        cut_plan = plan(pr, cut)
+        pending = list(dict.fromkeys(p.measure_hint or p.name for p in pr.params.unknowns if p.blocking))
         meshes = {n: vertices_faces(built[n].solid.manifold) for n in order}
 
         # Куда отведена деталь на картинке «до» — против вставки.
@@ -151,51 +107,70 @@ async def assembly_guide(
             if step is None or not step.insert:
                 continue
             v = meshes[n][0]
-            reach = max(LIFT_SHARE * float(np.max(v.max(0) - v.min(0))), LIFT_MIN_MM)
+            reach = min(step.distance,
+                        max(LIFT_SHARE * float(np.max(v.max(0) - v.min(0))), LIFT_MIN_MM))
             lifts[n] = -np.asarray(parse_direction(step.insert[0]), float) * reach
-        lo = np.min([meshes[n][0].min(0) for n in order]
-                    + [meshes[n][0].min(0) + d for n, d in lifts.items()], axis=0)
-        hi = np.max([meshes[n][0].max(0) for n in order]
-                    + [meshes[n][0].max(0) + d for n, d in lifts.items()], axis=0)
-        frame = (tuple(float(c) for c in lo), tuple(float(c) for c in hi))
 
-        def picture(placed: list[str], new: str, shift, label: str, arrow) -> Image.Image:
+        minmax = {name: (mesh[0].min(0), mesh[0].max(0)) for name, mesh in meshes.items()}
+
+        def frame_for(names):
+            boxes = [minmax[n] for n in names] + [
+                (minmax[n][0] + lifts[n], minmax[n][1] + lifts[n]) for n in names if n in lifts]
+            return (tuple(np.min([lo for lo, _ in boxes], axis=0)),
+                    tuple(np.max([hi for _, hi in boxes], axis=0)))
+
+        last_common = max((i for i, name in enumerate(order)
+                           if pr.assembly.steps[name].frame == "assembly"), default=len(order) - 1)
+        common_frame = frame_for(order[:last_common + 1])
+
+        def picture(placed: list[str], new: str, shift, arrow, frame, view: str) -> bytes:
             verts, faces, colours, offset = [], [], [], 0
             for n in [*placed, new]:
                 v, f = meshes[n]
-                own = pr.parts[n].color or ""
+                part = pr.parts[n]
+                own = part.color or ""
                 colour = PLACED_COLOUR if n != new else (
-                    own if own and not _is_grey(own) else NEW_COLOUR)
+                    own if not part.stock and own and not _is_grey(own) else NEW_COLOUR)
                 verts.append(v + shift if n == new and shift is not None else v)
                 faces.append(np.asarray(f, np.int64) + offset)
                 colours.append(np.tile(_rgb(colour), (len(f), 1)))
                 offset += len(v)
-            png = render_views(np.vstack(verts), np.vstack(faces), title=label,
-                               face_colors=np.vstack(colours), views=("изометрия",), tile=520,
-                               frame=frame, arrows=(arrow,) if arrow else ())
-            return Image.open(BytesIO(png)).convert("RGB")
+            cameras = {"rear-left": ((-1.0, 1.0, 1.0), (0.0, 0.0, 1.0))}
+            return render_views(np.vstack(verts), np.vstack(faces), title=new,
+                               face_colors=np.vstack(colours), tile=520, cameras=cameras,
+                               views=("rear-left" if view == "rear-left" else "изометрия",),
+                               frame=frame, arrows=(arrow,) if arrow else (),
+                               annotations=False, background=PAPER, arrow_color=(17, 96, 65))
 
         out_dir = pr.root / "output" / "guide"
-        out_dir.mkdir(parents=True, exist_ok=True)
-        for stale in out_dir.glob("step-*.png"):       # шагов могло стать меньше
-            stale.unlink()
         heading = title.strip() or str(pr.manifest.get("name") or pr.root.name)
         steps: list[dict] = []
+        frames: list[list[tuple[str, str]]] = []
+        images: dict[str, bytes] = {}
         lines = [f"инструкция «{heading}»: шагов {len(order)}"]
         for k, name in enumerate(order):
-            step = pr.assembly.steps.get(name)
+            step = pr.assembly.steps[name]
             joint = pr.assembly.joints.get(name)
-            text = _step_text(k + 1, name, step, pr.parts[name].printed, joint)
-            tiles = []
+            part = pr.parts[name]
+            notes = list(step.instructions) if step else []
+            text = " ".join(notes) or _step_text(k + 1, name, step, not part.printed and not part.stock)
+            joint_note = _joint_note(joint) if joint else ""
+            if joint_note:
+                text += " " + joint_note
+            views = []
+            frame = frame_for(order[:k + 1]) if step.frame == "step" else common_frame
             if name in lifts:
                 v = meshes[name][0]
                 centre = (v.min(0) + v.max(0)) / 2
                 arrow = (tuple(centre + lifts[name]), tuple(centre), step.insert[0].upper())
-                tiles.append(picture(order[:k], name, lifts[name], f"шаг {k + 1}: до", arrow))
-            tiles.append(picture(order[:k], name, None,
-                                 f"шаг {k + 1}: {'на месте' if k else 'основание'}", None))
+                views.append(("Перед установкой", picture(
+                    order[:k], name, lifts[name], arrow, frame, step.view)))
+            views.append(("На месте" if k else "Основание", picture(
+                order[:k], name, None, None, frame, step.view)))
+            frames.append([(label, image_uri(png)) for label, png in views])
+            tiles = [Image.open(BytesIO(png)).convert("RGB") for _, png in views]
             sheet = Image.new("RGB", (sum(t.width for t in tiles), max(t.height for t in tiles)),
-                              (24, 26, 31))
+                              PAPER)
             x = 0
             for t in tiles:
                 sheet.paste(t, (x, 0))
@@ -203,24 +178,51 @@ async def assembly_guide(
             file = f"step-{k + 1:02d}.png"
             buf = BytesIO()
             sheet.save(buf, "PNG", optimize=True)
-            _atomic_bytes(out_dir / file, lambda p, data=buf.getvalue(): p.write_bytes(data))
+            images[file] = buf.getvalue()
             rel = str((out_dir / file).relative_to(pr.root))
             steps.append({"n": k + 1, "part": name, "text": text, "file": file,
+                          "instructions": notes, "joint_note": joint_note,
+                          "tools": list(step.tools) if step else [],
+                          "hardware": dict(step.hardware) if step else {},
+                          "verify": step.verify if step else "",
                           "method": step.method if step and k else "",
                           "insert": list(step.insert) if step else [],
                           "image": {"path": rel}})
             lines.append(f"  {k + 1}. {name}: {text}")
         unlisted = sorted(pr.assembly.unlisted(list(pr.parts)))
         page = out_dir / "index.html"
-        _atomic_bytes(page, lambda p: p.write_bytes(_page(heading, steps, unlisted).encode("utf-8")))
+        csv_file = out_dir / "cut-list.csv"
+        tools = list(dict.fromkeys(tool for step in steps for tool in step["tools"]))
+        body = guide_page(heading, steps, frames, pr.assembly, cut, cut_plan, pending, unlisted, tools)
+        lock = pr.root / ".datum" / "assembly-guide.lock"
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        with lock.open("ab") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            for file, data in images.items():
+                _atomic_bytes(out_dir / file, lambda p, data=data: p.write_bytes(data))
+            if cut:
+                _atomic_bytes(csv_file, lambda p: p.write_bytes(cut_csv(cut)))
+            else:
+                csv_file.unlink(missing_ok=True)
+            _atomic_bytes(page, lambda p: p.write_bytes(body.encode("utf-8")))
+            for stale in out_dir.glob("step-*.png"):
+                if stale.name not in images:
+                    stale.unlink(missing_ok=True)
         rel_page = str(page.relative_to(pr.root))
-        lines.append(f"страница: {rel_page} (картинки рядом, открывается без сети)")
+        lines.append(f"страница: {rel_page} (открывается без сети)")
+        if cut:
+            lines.append(f"раскрой: {csv_file.relative_to(pr.root)}")
         if unlisted:
             lines.append(f"не в порядке сборки, шага нет: {', '.join(unlisted)}")
-        lines.append("Крепежа (винты, клей) в инструкции нет: Datum знает только детали "
-                     "порядка — допишите его в текст страницы или объявите деталями.")
+        if pending:
+            lines.append("замеры перед раскроем: " + " / ".join(pending))
+        if cut_plan and cut_plan["missing"]:
+            lines.append(f"позиции без измеренного остатка: {len(cut_plan['missing'])}")
         return {"title": heading, "steps": [{k: v for k, v in s.items() if k != "file"}
                                             for s in steps],
-                "page": rel_page, "unlisted": unlisted, "report": "\n".join(lines)}
+                "page": rel_page, "unlisted": unlisted,
+                "cut_list": str(csv_file.relative_to(pr.root)) if cut else None,
+                "hardware": pr.assembly.hardware_totals(), "pending": pending,
+                "cut_plan": cut_plan, "report": "\n".join(lines)}
 
     return _guard(run)

@@ -18,7 +18,7 @@ export type GpuMode = "auto" | "discrete" | "software";
 export function chooseGpu(app: App): GpuMode {
   const mode = (process.env.DATUM_GPU ?? "auto") as GpuMode;
 
-  if (mode === "discrete") {
+  if (mode === "discrete" && process.platform === "linux") {
     process.env.__NV_PRIME_RENDER_OFFLOAD = "1";
     process.env.__GLX_VENDOR_LIBRARY_NAME = "nvidia";
     app.commandLine.appendSwitch("use-angle", "vulkan");
@@ -26,5 +26,6 @@ export function chooseGpu(app: App): GpuMode {
   } else if (mode === "software") {
     app.commandLine.appendSwitch("disable-gpu");
   }
-  return mode;
+  return mode === "software" || (mode === "discrete" && process.platform === "linux")
+    ? mode : "auto";
 }

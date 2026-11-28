@@ -104,12 +104,14 @@ async def coupon(
 
 @op("bom", cli_name="bom", group="проект", isolate=True,
     title="Ведомость изделия",
-    summary=("Что печатать и что покупать: печатные детали с массой по настройкам "
-             "печати и суммой пластика, покупные и показные (printed=False) — списком. "
-             "Одинаковые по форме детали сведены в одну строку с количеством. Цен и "
-             "ссылок Datum не знает — их ведёт человек."))
+    summary=("Ведомость печатных, покупных и мастерских деталей. Для мастерских "
+             "заготовок — материал, профиль, размеры, количество и обработка. "
+             "Крепёж из шагов assembly.yaml суммируется по позициям."))
 async def bom(project: Project) -> dict[str, Any]:
     def run():
+        from datum.fab.cut_plan import plan
+        from datum.fab.stock import cut_rows, size_label
+
         pr = open_project(project)
         if not pr.parts:
             return _err("в проекте нет деталей")
@@ -122,6 +124,8 @@ async def bom(project: Project) -> dict[str, Any]:
             pdef = pr.parts[part_name]
             if not r.ok:
                 broken.append(part_name)
+                continue
+            if pdef.stock is not None:
                 continue
             if not pdef.printed:
                 bought.append({"name": part_name,
@@ -137,8 +141,10 @@ async def bom(project: Project) -> dict[str, Any]:
             row["count"] += 1
         masses = _masses(pr, [row["names"][0] for row in printed_rows.values()])
         total = 0.0
-        lines = [f"ПЕЧАТАТЬ — деталей {sum(r['count'] for r in printed_rows.values())}, "
-                 f"разных {len(printed_rows)}:"]
+        lines = []
+        if printed_rows:
+            lines.append(f"ПЕЧАТАТЬ — деталей {sum(r['count'] for r in printed_rows.values())}, "
+                         f"разных {len(printed_rows)}:")
         rows = []
         for row in sorted(printed_rows.values(), key=lambda r: r["names"][0]):
             mass = masses.get(row["names"][0])
@@ -153,15 +159,15 @@ async def bom(project: Project) -> dict[str, Any]:
                          + (f", вверх {row['print_up']}" if row["print_up"]
                             else ", поза печати НЕ объявлена"))
             rows.append(row)
-        lines.append(f"  пластика всего ≈ {total:.0f} г (по настройкам печати; без "
-                     f"поддержек, каймы и прочистки)")
-        lines.append("")
+        if rows:
+            lines.extend([f"  пластика всего ≈ {total:.0f} г (без поддержек, каймы и прочистки)", ""])
+        hardware = pr.assembly.hardware_totals()
         if bought:
             lines.append(f"НЕ ПЕЧАТАЕТСЯ (покупное и показное, printed=False) — {len(bought)}:")
             lines += [f"  {b['name']}" for b in bought]
             lines.append("  количество, цену и где купить ведёт человек: Datum знает о них "
                          "только форму")
-        else:
+        elif not hardware and not any(p.stock for p in pr.parts.values()):
             lines.append("покупного в проекте не объявлено (@part(..., printed=False)): "
                          "винты, подшипники, моторы — если они есть в изделии, добавьте их "
                          "макеты, иначе ни проверки, ни эта ведомость о них не знают")
@@ -178,8 +184,29 @@ async def bom(project: Project) -> dict[str, Any]:
         if broken:
             lines.append("")
             lines.append(f"НЕ СОБРАЛИСЬ и в ведомость не вошли: {', '.join(broken)}")
-        return {"printed": rows, "bought": bought, "broken": broken, "suspect": showy,
-                "plastic_g": round(total, 1), "report": "\n".join(lines)}
+        cut = cut_rows(pr, built)
+        if cut:
+            lines += ["", "РАСКРОЙ"]
+            for row in cut:
+                operation = f" · {row['operation']}" if row["operation"] else ""
+                lines.append(f"  {' / '.join(row['names'])} ×{row['count']} · {row['material']} · "
+                             f"{row['profile']} · {size_label(row)} мм{operation}")
+        if hardware:
+            lines += ["", "КРЕПЁЖ"] + [f"  {item} ×{qty}" for item, qty in hardware.items()]
+        cut_plan = plan(pr, cut)
+        if cut_plan:
+            lines += ["", f"ПО ОСТАТКАМ (пропил {cut_plan['kerf_mm']:g} мм, "
+                      f"торцовка {cut_plan['trim_mm']:g} мм на заготовку)"]
+            for board in cut_plan["boards"]:
+                cuts = ", ".join(f"{c['name']} {c['length_mm']:g} мм" for c in board["cuts"])
+                lines.append(f"  {board['id']} · {cuts} · остаток {board['left_mm']:g} мм")
+            for item in cut_plan["missing"]:
+                lines.append(f"  нет измеренной доски для {item['name']} · {item['source']} · "
+                             f"{item['length_mm']:g} мм")
+        return {"printed": rows, "bought": bought, "cut": cut, "hardware": hardware,
+                "cut_plan": cut_plan,
+                "broken": broken, "suspect": showy,
+                "plastic_g": round(total, 1), "report": "\n".join(lines).lstrip()}
 
     return _guard(run)
 
@@ -187,6 +214,8 @@ async def bom(project: Project) -> dict[str, Any]:
 def _masses(pr, names: list[str]) -> dict[str, float]:
     """Масса печатных деталей по настройкам печати — той же функцией, что у
     `part_mass` и симуляции. Не посчиталась — детали в словаре нет."""
+    if not names:
+        return {}
     from datum.fab.mass import cached_print_mass
 
     out: dict[str, float] = {}

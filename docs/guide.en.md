@@ -27,7 +27,7 @@ English translation where it helps.
 
 | What | Why | Required |
 |---|---|---|
-| Linux, x86-64 | Datum is developed and tested there | yes |
+| Linux x86-64 or macOS | Datum is developed and tested there | yes |
 | Python **3.11** | backend; the dependency lock is built for 3.11 exactly | yes |
 | Node.js 22.12+ and npm | the window (Electron 44, Vite) | yes |
 | a C++ compiler, `make`, Python 3 | building the `node-pty` terminal module | yes |
@@ -44,7 +44,7 @@ then use `$(uv python find 3.11)` instead of `python3.11`) or pyenv.
 ## Installation
 
 ```sh
-git clone https://github.com/HelpFreedom/Datum.git
+git clone -b workshop-macos https://github.com/DoroninDobroCorp/Datum.git
 cd Datum
 ```
 

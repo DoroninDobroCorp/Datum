@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 interface FakePty {
   pid: number;
+  args: string[];
   data: (chunk: string) => void;
   exit: (code: number) => void;
   killed: boolean;
@@ -20,8 +21,8 @@ interface FakePty {
 const spawned: FakePty[] = [];
 
 vi.mock("node-pty", () => ({
-  spawn: () => {
-    const fake: FakePty = { pid: 1000 + spawned.length, data: () => {}, exit: () => {}, killed: false };
+  spawn: (_file: string, args: string[]) => {
+    const fake: FakePty = { pid: 1000 + spawned.length, args, data: () => {}, exit: () => {}, killed: false };
     spawned.push(fake);
     return {
       pid: fake.pid,
@@ -55,6 +56,25 @@ afterEach(() => {
 const sessionFiles = () => fs.readdirSync(path.join(runtime, "datum"));
 
 describe("агент", () => {
+  it("передаёт Codex модель, усилие и путь к MCP без токена в аргументах", () => {
+    process.env.DATUM_CODEX = "/bin/sh";
+    process.env.DATUM_CODEX_MODEL = "gpt-6.2-sol";
+    process.env.DATUM_CODEX_EFFORT = "xhigh";
+    const agent = new Agent();
+    expect(agent.start({ ...endpoint, token: "test-secret" }, size, () => {}, () => {}, "codex").ok)
+      .toBe(true);
+    expect(agent.activeProvider).toBe("codex");
+    const [{ args }] = spawned;
+    expect(args).toContain("gpt-6.2-sol");
+    expect(args).toContain('model_reasoning_effort="xhigh"');
+    const [handshake] = sessionFiles();
+    expect(args.join(" ")).toContain(handshake);
+    expect(args.join(" ")).not.toContain("test-secret");
+    expect(fs.statSync(path.join(runtime, "datum", handshake)).mode & 0o777).toBe(0o600);
+    agent.stop();
+    expect(sessionFiles()).toEqual([]);
+  });
+
   it("поздний выход остановленного claude не трогает новый", () => {
     const agent = new Agent();
     const exits: number[] = [];

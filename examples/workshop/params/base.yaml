@@ -1,0 +1,11 @@
+DECK_L: {value: 360, unit: mm, provenance: chosen, reason: "ширина настольной полки"}
+DECK_D: {value: 180, unit: mm, provenance: chosen, reason: "глубина настольной полки"}
+DECK_T: {value: 18, unit: mm, provenance: chosen, reason: "номинальная толщина фанеры"}
+FOOT_W: {value: 38, unit: mm, provenance: chosen, reason: "номинальная ширина сосновой заготовки"}
+FOOT_H: {value: 70, unit: mm, provenance: chosen, reason: "номинальная высота сосновой заготовки"}
+FOOT_D: {expr: "DECK_D", unit: mm, provenance: derived}
+RAIL_LEG: {value: 25, unit: mm, provenance: chosen, reason: "полка равнополочного уголка"}
+RAIL_T: {value: 2, unit: mm, provenance: chosen, reason: "номинальная толщина стали"}
+RAIL_L: {expr: "DECK_L", unit: mm, provenance: derived}
+WOOD_HOLE: {value: 4.5, unit: mm, provenance: chosen, reason: "проход под шуруп Ø4 мм"}
+METAL_HOLE: {value: 4, unit: mm, provenance: chosen, reason: "проход под шуруп Ø3,5 мм"}

@@ -16,6 +16,12 @@ echo "→ сборка тех двоих, кому скрипты нужны"
 # из .npmrc запрещает их вовсе — поэтому здесь он снят явно. Пакеты вне
 # списка по-прежнему ничего не исполняют.
 npm rebuild --ignore-scripts=false esbuild node-pty
+# В npm-архиве node-pty 1.1.0 помощник macOS распаковывается без бита запуска.
+if [[ "$(uname -s)" = Darwin ]]; then
+  for helper in node_modules/node-pty/prebuilds/darwin-*/spawn-helper; do
+    if [[ -f "$helper" ]]; then chmod u+x "$helper"; fi
+  done
+fi
 
 # Пересборки под ABI Electron НЕ требуется. node-pty 1.1.0 построен на
 # node-addon-api, то есть на N-API: двоичный интерфейс стабилен, и один и тот
@@ -31,7 +37,16 @@ node node_modules/electron/install.js
 
 echo "→ проверка"
 node -e "require('./node_modules/esbuild/lib/main.js'); console.log('  esbuild: ок')"
-node -e "require('./node_modules/node-pty'); console.log('  node-pty: ок')"
-test -x node_modules/electron/dist/electron || { echo "  electron: НЕТ бинарника" >&2; exit 1; }
+node -e "
+  const pty = require('node-pty').spawn('/bin/sh', ['-c', 'exit 0'], {});
+  pty.onExit(({ exitCode }) => {
+    if (exitCode !== 0) process.exitCode = 1;
+    else console.log('  node-pty: ок');
+  });
+"
+test -x "$(node -p 'require("./node_modules/electron")')" || {
+  echo "  electron: НЕТ бинарника" >&2
+  exit 1
+}
 echo "  electron: ок"
 echo "готово. Сборка окна: npm run build"

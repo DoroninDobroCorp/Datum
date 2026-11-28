@@ -260,8 +260,9 @@ def test_the_guide_has_a_picture_and_a_sentence_per_step(latch):
     assert second.width == 2 * first.width, "у шага со вставкой — «до» и «после»"
     assert not (out / "step-07.png").exists(), "лишние шаги прежней инструкции убраны"
     page = (latch / res["page"]).read_text("utf-8")
-    assert "Коробка &lt;с&gt; защёлкой" in page and 'src="step-02.png"' in page
-    assert "http" not in page, "страница открывается без сети"
+    assert "Коробка &lt;с&gt; защёлкой" in page
+    assert page.count('src="data:image/png;base64,') == 3
+    assert "https://" not in page and "http://" not in page, "страница открывается без сети"
     ops.clear_project_cache()
 
 

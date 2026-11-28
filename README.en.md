@@ -20,7 +20,7 @@ set of commands, not an editor.
 
 ![Datum: robot arm simulation with a load map and checks](docs/media/demo.gif)
 
-> A young, evolving project. Tested on Linux (x86-64). The interface, messages
+> A young, evolving project. Tested on Linux (x86-64) and macOS (Apple Silicon). The interface, messages
 > and most documentation are in Russian first.
 
 ## What working with it looks like
@@ -100,13 +100,13 @@ strength.
 
 ## Installation
 
-Requirements: Linux, Python 3.11, Node.js 22.12+ with npm, a C++ compiler and
+Requirements: Linux or macOS, Python 3.11, Node.js 22.12+ with npm, a C++ compiler and
 `make` (for the terminal's native module),
 [Claude Code](https://claude.com/claude-code) (`claude` on `PATH`, signed in)
 — or another MCP-capable agent. Optional: ElegooSlicer for slicing from Datum.
 
 ```sh
-git clone https://github.com/HelpFreedom/Datum.git
+git clone -b workshop-macos https://github.com/DoroninDobroCorp/Datum.git
 cd Datum
 python3.11 -m venv .venv
 .venv/bin/pip install --require-hashes -r py/requirements.lock
@@ -126,8 +126,7 @@ datum                     # window with an empty "Untitled" project
 datum examples/arm        # or open an example
 ```
 
-In the window press "Запустить Claude Code" (Start Claude Code) in the bottom
-panel and describe the task, for example:
+Choose Codex or Claude Code in the bottom panel and describe the task, for example:
 
 > Make a wall holder for two 8 mm screwdrivers, printed in PETG without
 > supports. I have not measured the diameters — tell me what is worth
@@ -137,6 +136,14 @@ The agent declares the parameters, builds the part, runs the checks, shows
 you the result and asks about what it does not know. Without the window: run
 `claude` inside a project (`datum init` writes its `.mcp.json`) or in the
 repository after `make mcp`.
+
+## Wood and metal
+
+Open the mixed-material example with `scripts/datum examples/workshop`. In the
+File menu, choose **Инструкция по сборке…** to create the illustrated assembly
+guide, materials, hardware and cut list. The generated HTML works offline. To
+choose a Codex model for one session, set `DATUM_CODEX_MODEL` and
+`DATUM_CODEX_EFFORT` before launching Datum.
 
 ## Under the hood
 

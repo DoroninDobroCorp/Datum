@@ -64,6 +64,9 @@ async def part_build(
                              f"{culprit.describe()}")
             d = r.as_dict()
             d["printed"] = pr.parts[name].printed
+            stock = pr.parts[name].stock
+            if stock:
+                d["stock"] = {"material": stock.material, "profile": stock.profile}
             if r.ok and r.solid is not None:
                 view = views.get(name) or publish_glb(pr.cache, r.solid, name=name,
                                                       color=pr.parts[name].color)

@@ -45,6 +45,8 @@ def relevant(root: Path, path: str | Path) -> bool:
     top = parts[0]
     if top in _WATCHED_DIRS:
         return rel.suffix in _WATCHED_DIRS[top]
+    if rel.as_posix() == "data/stock.yaml":
+        return True
     # Чужая модель сменилась, когда переписана её опись: импорт кладёт её
     # последней (см. `import_model`).
     return top == "imported" and rel.name == "meta.json"

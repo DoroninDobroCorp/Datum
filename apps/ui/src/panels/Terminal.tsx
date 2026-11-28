@@ -29,9 +29,13 @@ import "@xterm/xterm/css/xterm.css";
 import { useDoc } from "../store/doc";
 import { useUi } from "../store/ui";
 
+type Provider = "codex" | "claude";
+const AGENT_LABEL = { codex: "Codex", claude: "Claude Code" } as const;
+
 interface AgentBridge {
-  start: (cols: number, rows: number) => Promise<{ ok: true; backlog?: string } | { ok: false; error: string }>;
-  status?: () => Promise<{ running: boolean }>;
+  start: (cols: number, rows: number, provider: Provider) =>
+    Promise<{ ok: true; backlog?: string } | { ok: false; error: string }>;
+  status?: () => Promise<{ running: boolean; provider: Provider | null }>;
   write: (data: string) => void;
   resize: (cols: number, rows: number) => void;
   onData: (callback: (chunk: string) => void) => () => void;
@@ -78,7 +82,7 @@ export function TerminalPanel({ visible }: { visible: boolean }) {
   // Завершился ли claude: тогда вместо терминала без процесса — кнопка
   // перезапуска. Раньше для этого приходилось закрывать и открывать панель.
   const [exited, setExited] = useState<number | null>(null);
-  const [wanted, setWanted] = useState(false);
+  const [wanted, setWanted] = useState<Provider | null>(null);
   const [ready, setReady] = useState(false);
   const ask = useUi((s) => s.agentAsk);
   const project = useDoc((s) => s.project);
@@ -88,14 +92,14 @@ export function TerminalPanel({ visible }: { visible: boolean }) {
 
   // Просьба снаружи — «Агент» в строке состояния или меню.
   useEffect(() => {
-    if (ask > 0) setWanted(true);
+    if (ask > 0) setWanted((current) => current ?? "codex");
   }, [ask]);
 
   // claude уже работает — окно перезагрузилось после падения: подключаемся
   // сразу, просьба была ещё до падения.
   useEffect(() => {
     void bridge()?.status?.().then((s) => {
-      if (s.running) setWanted(true);
+      if (s.running && s.provider) setWanted(s.provider);
     }).catch(() => undefined);
   }, []);
 
@@ -130,7 +134,7 @@ export function TerminalPanel({ visible }: { visible: boolean }) {
       term.onData((data) => agent.write(data));
       const offData = agent.onData((chunk) => term.write(chunk));
       const offExit = agent.onExit((code) => {
-        term.writeln(`\r\n\x1b[90m— claude завершился, код ${code} —\x1b[0m`);
+        term.writeln(`\r\n\x1b[90m— агент завершился, код ${code} —\x1b[0m`);
         started.current = false;
         setExited(code);
         setAgent("exited");
@@ -166,12 +170,13 @@ export function TerminalPanel({ visible }: { visible: boolean }) {
   useEffect(() => () => cleanupRef.current?.(), []);
 
   /** Поднять claude в терминале — при первой просьбе и по кнопке. */
-  const launch = () => {
+  const launch = (provider: Provider) => {
     const term = termRef.current;
     const fit = fitRef.current;
     const agent = bridge();
     if (!term || !fit || !agent || started.current) return;
     started.current = true;
+    setWanted(provider);
     setProblem(null);
     setExited(null);
     setAgent("starting");
@@ -181,7 +186,7 @@ export function TerminalPanel({ visible }: { visible: boolean }) {
       /* размер ещё не устоялся */
     }
     agent
-      .start(term.cols, term.rows)
+      .start(term.cols, term.rows, provider)
       .then((result) => {
         if (!result.ok) {
           setProblem(result.error);
@@ -212,8 +217,8 @@ export function TerminalPanel({ visible }: { visible: boolean }) {
 
   // Терминал готов — запускаем: просьба уже была, иначе его бы не создали.
   useEffect(() => {
-    if (!ready || started.current || exited !== null) return;
-    const id = window.setTimeout(launch, 80);
+    if (!ready || !wanted || started.current || exited !== null) return;
+    const id = window.setTimeout(() => launch(wanted), 80);
     return () => window.clearTimeout(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready]);
@@ -236,24 +241,32 @@ export function TerminalPanel({ visible }: { visible: boolean }) {
             <SquareTerminal size={26} strokeWidth={1.5} />
           </div>
           <div className="agent-intro-text">
-            <div className="agent-intro-title">Claude Code</div>
+            <div className="agent-intro-title">Агент проекта</div>
             <div className="agent-intro-sub">
-              Ваш системный <code>claude</code> в каталоге{" "}
-              <code>{project.split("/").slice(-2).join("/") || "проекта"}</code>. Работает теми
-              же операциями, что и окно: его сборки и правки появляются здесь сразу.
+              Codex или Claude Code в каталоге{" "}
+              <code>{project.split("/").slice(-2).join("/") || "проекта"}</code>.
+              Сборки и проверки агента видны в окне Datum.
             </div>
           </div>
-          <button className="primary" disabled={!available} onClick={() => setWanted(true)}>
-            <Play size={13} fill="currentColor" /> Запустить Claude Code
-          </button>
+          <div className="agent-starts">
+            <button className="primary" disabled={!available} onClick={() => setWanted("codex")}>
+              <Play size={13} fill="currentColor" /> Запустить Codex
+            </button>
+            <button className="ghost" disabled={!available} onClick={() => setWanted("claude")}>
+              Запустить Claude Code
+            </button>
+          </div>
         </div>
       )}
       {problem && <div className="alert">{problem}</div>}
-      {exited !== null && !problem && (
+      {wanted && (exited !== null || problem) && (
         <div className="terminal-exit">
-          <span className="dim">claude завершился (код {exited}).</span>
-          <button className="ghost" onClick={launch}>
+          {!problem && <span className="dim">{AGENT_LABEL[wanted]} завершился (код {exited}).</span>}
+          <button className="ghost" onClick={() => launch(wanted)}>
             <RotateCcw size={13} /> Перезапустить
+          </button>
+          <button className="ghost" onClick={() => launch(wanted === "codex" ? "claude" : "codex")}>
+            Запустить {AGENT_LABEL[wanted === "codex" ? "claude" : "codex"]}
           </button>
         </div>
       )}

@@ -22,6 +22,8 @@ contextBridge.exposeInMainWorld("datum", {
   /** Токен для подписи запросов к серверу и путь открытого проекта. */
   endpoint: () => ipcRenderer.invoke("datum:endpoint"),
   platform: process.platform,
+  openAssemblyGuide: (project: string) =>
+    ipcRenderer.invoke("datum:open-assembly-guide", project) as Promise<string>,
 
   /** Выбрать файл. Диалог рисует ОС; окно получает только выбранный путь. */
   pickFile: () => ipcRenderer.invoke("datum:pick-file") as Promise<string | null>,
@@ -75,12 +77,14 @@ contextBridge.exposeInMainWorld("datum", {
    */
   agent: {
     /** backlog — хвост вывода, если claude уже работал (окно перезагрузилось). */
-    start: (cols: number, rows: number) =>
-      ipcRenderer.invoke("datum:agent:start", { cols, rows }) as Promise<
+    start: (cols: number, rows: number, provider: "codex" | "claude") =>
+      ipcRenderer.invoke("datum:agent:start", { cols, rows, provider }) as Promise<
         { ok: true; backlog?: string } | { ok: false; error: string }
       >,
     /** Работает ли claude — чтобы перезагруженное окно подключилось к нему. */
-    status: () => ipcRenderer.invoke("datum:agent:status") as Promise<{ running: boolean }>,
+    status: () => ipcRenderer.invoke("datum:agent:status") as Promise<
+      { running: boolean; provider: "codex" | "claude" | null }
+    >,
     /** Размер контекста идущего claude (токенов на последнем ходе) или null. */
     context: () =>
       ipcRenderer.invoke("datum:agent:context") as Promise<{ tokens: number; at: number } | null>,

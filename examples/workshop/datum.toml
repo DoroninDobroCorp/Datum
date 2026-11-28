@@ -1,0 +1,6 @@
+schema = 1
+name = "Настольная полка из фанеры и стали"
+units = "mm"
+
+[build]
+guard = "checkpoint"

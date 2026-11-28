@@ -46,6 +46,7 @@ export interface ProjectsBridge {
 interface ShellBridge {
   endpoint?: () => Promise<Endpoint>;
   platform?: string;
+  openAssemblyGuide?: (project: string) => Promise<string>;
   pickFile?: () => Promise<string | null>;
   openProject?: (onOpening?: (name: string) => void) => Promise<{ ok: boolean; error: string }>;
   openArchive?: (onOpening?: (name: string) => void) => Promise<{ ok: boolean; error: string }>;
@@ -63,6 +64,10 @@ function bridge(): ShellBridge | undefined {
 
 /** Открыты ли мы из оболочки Datum, а не из постороннего браузера. */
 export const insideShell = (): boolean => Boolean(bridge()?.endpoint);
+
+export async function openAssemblyGuide(project: string): Promise<string> {
+  return bridge()?.openAssemblyGuide?.(project) ?? "окно открыто не из Datum";
+}
 
 /** Выбрать файл. Диалог рисует ОС; окно получает только выбранный путь. */
 export async function pickFile(): Promise<string | null> {

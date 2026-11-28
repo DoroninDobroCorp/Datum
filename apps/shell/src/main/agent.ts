@@ -1,28 +1,18 @@
 /**
- * Встроенный системный Claude Code.
- *
- * Datum НЕ ПИШЕТ своего агента. В окне — терминал, в котором запущен ваш
- * системный `claude`. Всё, что при нём, остаётся вашим и работает как обычно:
- * авторизация, выбор модели, настройки, навыки, плагины, хуки, slash-команды,
- * механизм разрешений, история сессий. Datum в это не вмешивается.
- *
- * Подключений два. Временный `--mcp-config`, указывающий на
- * `datum mcp --stdio`, и `--plugin-dir` с навыком Datum (`plugin.ts`) — где
- * бы ни лежал проект. Тот, увидев путь к файлу рукопожатия, становится тонким
- * клиентом РАБОТАЮЩЕГО сервера — поэтому всё, что агент делает, идёт тем же
- * путём, что кнопка в окне, и видно немедленно.
- *
- * Глобальные настройки MCP пользователя не трогаются: конфиг временный и лежит
- * в рантайм-каталоге.
+ * Терминал с системным Codex или Claude Code. MCP подключается к серверу
+ * открытого проекта через временный файл рукопожатия.
  */
 import { spawn as ptySpawn, type IPty } from "node-pty";
+import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
 import { pythonExe } from "./paths";
 import { Backlog } from "./backlog";
-import { agentArgs } from "./plugin";
+import { agentArgs, codexArgs } from "./plugin";
+
+export type AgentProvider = "claude" | "codex";
 
 export interface AgentEndpoint {
   port: number;
@@ -39,36 +29,44 @@ function runtimeDir(): string {
 }
 
 /** Найти системный `claude`. Свой мы не носим и не подменяем. */
-export function findClaude(): string | null {
-  const explicit = process.env.DATUM_CLAUDE;
-  if (explicit && fs.existsSync(explicit)) return explicit;
+function findAgent(provider: AgentProvider): string | null {
+  const explicit = provider === "codex" ? process.env.DATUM_CODEX : process.env.DATUM_CLAUDE;
+  if (explicit) return fs.existsSync(explicit) ? explicit : null;
   const candidates = [
-    path.join(os.homedir(), ".local", "bin", "claude"),
-    "/usr/local/bin/claude",
-    "/usr/bin/claude",
+    ...(process.env.PATH ?? "").split(path.delimiter).filter(Boolean).map((dir) => path.join(dir, provider)),
+    path.join(os.homedir(), ".local", "bin", provider),
+    path.join("/opt/homebrew/bin", provider),
+    path.join("/usr/local/bin", provider),
+    path.join("/usr/bin", provider),
   ];
+  if (provider === "codex" && process.platform === "darwin") {
+    const contents = "ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex";
+    candidates.push(path.join("/Applications", contents), path.join(os.homedir(), "Applications", contents));
+  }
   for (const candidate of candidates) {
     if (fs.existsSync(candidate)) return candidate;
   }
-  for (const dir of (process.env.PATH ?? "").split(":")) {
-    const candidate = path.join(dir, "claude");
-    if (dir && fs.existsSync(candidate)) return candidate;
-  }
   return null;
 }
+
+export const findClaude = (): string | null => findAgent("claude");
 
 export type StartResult = { ok: true; backlog?: string } | { ok: false; error: string };
 
 export class Agent {
   private pty: IPty | null = null;
   private files: string[] = [];
-  private dir = "";
+  private provider: AgentProvider = "claude";
   private readonly backlog = new Backlog();
   /** Когда запущен нынешний `claude`, мс; 0 — не запущен. */
   private started = 0;
 
   get running(): boolean {
     return this.pty !== null;
+  }
+
+  get activeProvider(): AgentProvider | null {
+    return this.pty ? this.provider : null;
   }
 
   /** Время запуска идущего `claude` — чтобы не принять прошлую сессию за эту. */
@@ -83,19 +81,22 @@ export class Agent {
    * /proc/<pid>/environ любому процессу пользователя. В окружении — только
    * путь.
    */
-  private prepare(endpoint: AgentEndpoint): string {
-    this.dir = runtimeDir();
-    const tag = `${process.pid}-${Date.now().toString(36)}`;
+  private prepare(endpoint: AgentEndpoint, provider: AgentProvider) {
+    const dir = runtimeDir();
+    const tag = randomUUID();
 
-    const handshake = path.join(this.dir, `agent-${tag}.json`);
+    const handshake = path.join(dir, `agent-${tag}.json`);
     fs.writeFileSync(
       handshake,
       JSON.stringify({ port: endpoint.port, token: endpoint.token,
                        pid: process.pid, project: endpoint.project }),
-      { mode: 0o600 },
+      { mode: 0o600, flag: "wx" },
     );
-
-    const config = path.join(this.dir, `mcp-${tag}.json`);
+    this.files = [handshake];
+    if (provider === "codex") {
+      return { ok: true as const, args: codexArgs(endpoint.project, handshake) };
+    }
+    const config = path.join(dir, `mcp-${tag}.json`);
     fs.writeFileSync(
       config,
       JSON.stringify(
@@ -111,11 +112,11 @@ export class Agent {
         null,
         2,
       ),
-      { mode: 0o600 },
+      { mode: 0o600, flag: "wx" },
     );
 
-    this.files = [handshake, config];
-    return config;
+    this.files.push(config);
+    return agentArgs(config);
   }
 
   start(
@@ -123,6 +124,7 @@ export class Agent {
     size: { cols: number; rows: number },
     onData: (chunk: string) => void,
     onExit: (code: number) => void,
+    provider: AgentProvider = "claude",
   ): StartResult {
     // Уже работает — окно перезагрузилось (упал процесс отрисовки): отдаём
     // хвост вывода, и страница показывает экран как был. Данные дальше идут
@@ -132,43 +134,26 @@ export class Agent {
       return { ok: true, backlog: this.backlog.text() };
     }
 
-    const claude = findClaude();
-    if (!claude) {
+    const executable = findAgent(provider);
+    if (!executable) {
+      const variable = provider === "codex" ? "DATUM_CODEX" : "DATUM_CLAUDE";
       return {
         ok: false,
-        error:
-          "системный claude не найден. Datum не носит своего: поставьте Claude Code " +
-          "или укажите путь переменной DATUM_CLAUDE",
+        error: `Команда ${provider} не найдена. Установите её или задайте путь через ${variable}.`,
       };
     }
 
-    const config = this.prepare(endpoint);
-    const launch = agentArgs(config);
-    if (!launch.ok) {
-      // Файлы сеанса (рукопожатие с токеном) уже записаны — убрать: прежде
-      // они оставались, а следующий `prepare` забывал о них.
-      this.cleanup();
-      return launch;
-    }
-
-    // Прокси: требование пользователя — встроенный claude ходит через
-    // 127.0.0.1:10808. Замер показал, что порт принимает и HTTP, и SOCKS5, но
-    // Node понимает только HTTP-форму.
-    //
-    // NO_PROXY обязателен: без него MCP-клиент пошёл бы к НАШЕМУ ЖЕ бэкенду
-    // через прокси, и ничего бы не работало.
-    const proxy = process.env.DATUM_PROXY ?? "http://127.0.0.1:10808";
+    const proxy = process.env.DATUM_PROXY;
     const env: Record<string, string> = {
       ...(process.env as Record<string, string>),
       TERM: "xterm-256color",
-      HTTP_PROXY: proxy,
-      HTTPS_PROXY: proxy,
-      http_proxy: proxy,
-      https_proxy: proxy,
-      NO_PROXY: "127.0.0.1,localhost,::1",
-      no_proxy: "127.0.0.1,localhost,::1",
+      ...(proxy ? { HTTP_PROXY: proxy, HTTPS_PROXY: proxy, http_proxy: proxy, https_proxy: proxy } : {}),
+      NO_PROXY: [process.env.NO_PROXY, "127.0.0.1", "localhost", "::1"].filter(Boolean).join(","),
+      no_proxy: [process.env.no_proxy, "127.0.0.1", "localhost", "::1"].filter(Boolean).join(","),
     };
     delete env.DATUM_HANDSHAKE;   // его получает только MCP-клиент, из конфига
+    delete env.CODEX_THREAD_ID;
+    delete env.CODEX_CI;
 
     // Метки сессии, ЗАПУСТИВШЕЙ Datum. Если Datum открыт из другого Claude
     // Code, встроенный агент унаследовал бы их и счёл себя потомком чужой
@@ -190,7 +175,12 @@ export class Agent {
 
     let pty: IPty;
     try {
-      pty = ptySpawn(claude, launch.args, {
+      const launch = this.prepare(endpoint, provider);
+      if (!launch.ok) {
+        this.cleanup();
+        return launch;
+      }
+      pty = ptySpawn(executable, launch.args, {
         name: "xterm-256color",
         cols: Math.max(20, size.cols),
         rows: Math.max(5, size.rows),
@@ -204,6 +194,7 @@ export class Agent {
       return { ok: false, error: e instanceof Error ? e.message : String(e) };
     }
     this.pty = pty;
+    this.provider = provider;
     this.started = Date.now();
 
     // Обработчики привязаны к СВОЕМУ процессу и своим файлам (идея из Kadr).

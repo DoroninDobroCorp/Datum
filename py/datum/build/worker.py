@@ -32,6 +32,8 @@ import pickle
 import resource
 import signal
 import struct
+import subprocess
+import sys
 import tempfile
 import time
 from contextlib import contextmanager
@@ -44,6 +46,7 @@ __all__ = ["limits_for", "WorkerLimits", "WorkerOutcome", "BuildWorker", "run_in
 
 #: Пол для подбираемого предела памяти, МБ.
 DEFAULT_MEMORY_MB = 4096
+_MACOS = sys.platform == "darwin"
 
 
 class LimitTooLow(ValueError):
@@ -215,7 +218,10 @@ class WorkerLimits:
     """
 
     memory_mb: int | None = None
-    """Предел адресного пространства (RLIMIT_AS), МБ. None — подобрать на старте.
+    """Предел памяти, МБ. None — подобрать на старте.
+
+    На macOS воркер стартует в новом интерпретаторе, а родитель следит за его
+    резидентной памятью. На Linux используется RLIMIT_AS.
 
     ВНИМАНИЕ НА ПОЛ. Предел считается от ВИРТУАЛЬНОГО адресного пространства, а
     не от занятой памяти, и потомок при `fork` наследует всё, что уже отобразил
@@ -289,6 +295,8 @@ class WorkerLimits:
         """
         if self.memory_mb is not None:
             return int(self.memory_mb)
+        if _MACOS:
+            return max(DEFAULT_MEMORY_MB, self.headroom_mb)
         occupied = current_vsize_mb()
         return max(DEFAULT_MEMORY_MB, int(occupied) + self.headroom_mb)
 
@@ -349,7 +357,8 @@ def _apply_limits(limits: WorkerLimits) -> None:
         except (ValueError, OSError):            # pragma: no cover
             pass                                  # предел недоступен — не повод падать
 
-    setrl(resource.RLIMIT_AS, limits.memory_limit_mb() * 1024 * 1024)
+    if not _MACOS:
+        setrl(resource.RLIMIT_AS, limits.memory_limit_mb() * 1024 * 1024)
     setrl(resource.RLIMIT_CPU, limits.cpu_seconds)
     setrl(resource.RLIMIT_FSIZE, limits.file_size_mb * 1024 * 1024)
     setrl(resource.RLIMIT_NOFILE, limits.open_files)
@@ -425,6 +434,11 @@ def _die_with_parent(parent_pid: int) -> None:
     Родитель мог умереть и раньше, чем мы успели попросить, — поэтому сразу
     после просьбы сверяем, жив ли он.
     """
+    if _MACOS:
+        from datum.build.macos import die_with_parent
+
+        die_with_parent(parent_pid)
+        return
     try:
         import ctypes
 
@@ -550,6 +564,8 @@ class BuildWorker:
         self.kwargs = kwargs or {}
         self.limits = limits or WorkerLimits()
         self.pid: int | None = None
+        self._process: subprocess.Popen | None = None
+        self._memory_exceeded = False
         # Каталог заводится не здесь, а в start(): если запуск не состоится
         # (например, предел памяти ниже допустимого), незачем оставлять мусор.
         self._dir: Path | None = None
@@ -578,13 +594,13 @@ class BuildWorker:
 
     # ------------------------------------------------------------ управление
     def start(self) -> "BuildWorker":
-        if self.pid is not None:                 # pragma: no cover
+        if self._started:                       # pragma: no cover
             raise RuntimeError("уже запущен")
 
         # Проверяем ДО fork: иначе потомок умрёт при старте с MemoryError,
         # и понять, что дело в пределе, а не в скрипте детали, будет нельзя.
-        occupied = current_vsize_mb()
-        self._inherited_mb = occupied           # с этим потомок родится
+        occupied = 0.0 if _MACOS else current_vsize_mb()
+        self._inherited_mb = occupied
         resolved = self.limits.memory_limit_mb()
         if occupied and resolved < occupied + 128:
             raise LimitTooLow(
@@ -600,6 +616,23 @@ class BuildWorker:
         self._out = self._dir / "result.bin"
         self._started = time.perf_counter()
         parent = os.getpid()
+        if _MACOS:
+            try:
+                import cloudpickle
+
+                request = self._dir / "request.bin"
+                call = cloudpickle.dumps((self.fn, self.args, self.kwargs))
+                request.write_bytes(pickle.dumps((self.limits, sys.path, call)))
+                self._process = subprocess.Popen(
+                    [sys.executable, "-m", "datum.build._worker_child",
+                     str(request), str(self._out), str(parent)],
+                    start_new_session=True, stdin=subprocess.DEVNULL,
+                )
+                self.pid = self._process.pid
+            except BaseException:
+                self._cleanup()
+                raise
+            return self
         pid = os.fork()
         if pid == 0:
             _child(self.fn, self.args, self.kwargs, str(self._out), self.limits,
@@ -617,7 +650,7 @@ class BuildWorker:
         if self.pid is None:
             return
         try:
-            os.killpg(os.getpgid(self.pid), sig)
+            os.killpg(self.pid, sig)
         except (ProcessLookupError, PermissionError):
             try:
                 os.kill(self.pid, sig)
@@ -625,6 +658,8 @@ class BuildWorker:
                 pass
 
     def _reap(self, block: bool) -> int | None:
+        if self._process is not None:
+            return self._process.wait() if block else self._process.poll()
         if self.pid is None:
             return None
         try:
@@ -648,6 +683,11 @@ class BuildWorker:
         code: int | None = None
         timed_out = False
         polled = 0.0
+        memory_limit = self.limits.memory_limit_mb()
+        if _MACOS:
+            from datum.build.macos import resident_mb as usage_mb
+        else:
+            usage_mb = vsize_mb_of
         while True:
             code = self._reap(block=False)
             if code is not None:
@@ -655,7 +695,12 @@ class BuildWorker:
             now = time.perf_counter()
             if now - polled >= 0.02:
                 polled = now
-                self.peak_vsize_mb = max(self.peak_vsize_mb, vsize_mb_of(self.pid))
+                self.peak_vsize_mb = max(self.peak_vsize_mb, usage_mb(self.pid))
+                if _MACOS and self.peak_vsize_mb >= memory_limit:
+                    self._memory_exceeded = True
+                    self._signal_group(signal.SIGKILL)
+                    code = self._reap(block=True)
+                    break
             if self._cancelled or now >= deadline:
                 timed_out = timed_out or now >= deadline
                 break
@@ -677,6 +722,7 @@ class BuildWorker:
 
         ms = (time.perf_counter() - self._started) * 1000
         outcome = self._collect(code, ms, timed_out)
+        self.pid = None
         self._cleanup()
         return outcome
 
@@ -699,6 +745,10 @@ class BuildWorker:
         if self._cancelled:
             return WorkerOutcome(status="cancelled", payload=payload, ms=ms,
                                  exit_code=code, message="сборка отменена")
+        if self._memory_exceeded:
+            return WorkerOutcome(
+                status="killed", ms=ms, exit_code=code,
+                message=f"сборка превысила предел резидентной памяти {self.limits.memory_mb} МБ{stage}")
         if payload.get("status") == "ok":
             return WorkerOutcome(status="ok", payload=payload, mesh=mesh, ms=ms,
                                  exit_code=code)

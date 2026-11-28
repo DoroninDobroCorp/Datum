@@ -7,7 +7,8 @@
  */
 import { useDoc } from "../store/doc";
 import { type LeftTab, moved, useUi } from "../store/ui";
-import { openArchive, openProject, pickFile } from "../transport/endpoint";
+import { runOp } from "../transport/client";
+import { endpoint, openArchive, openAssemblyGuide, openProject, pickFile } from "../transport/endpoint";
 import type { MenuItem } from "./Menu";
 import { viewport, VIEWS } from "../viewport/control";
 import { pickPlane, TOOLS } from "../viewport/Viewport";
@@ -25,6 +26,30 @@ function openLeft(tab: LeftTab): void {
 export function runChecks(): void {
   useUi.getState().showRight("checks");
   void useDoc.getState().runChecks();
+}
+
+let guiding = false;
+
+export async function generateAssemblyGuide(): Promise<void> {
+  if (guiding) return;
+  guiding = true;
+  const { notify } = useUi.getState();
+  notify({ text: "Готовлю инструкцию по сборке…", tone: "info" });
+  try {
+    const { project } = await endpoint();
+    const { result } = await runOp<{ page?: string; error?: string }>("assembly_guide");
+    if (!result.page) throw new Error(result.error ?? "инструкция не создана");
+    const error = await openAssemblyGuide(project);
+    if (error) {
+      notify({ text: `Инструкция записана в ${result.page}. Открытие: ${error}`, tone: "warn" });
+      return;
+    }
+    notify({ text: "Инструкция по сборке открыта", tone: "good" });
+  } catch (error) {
+    notify({ text: error instanceof Error ? error.message : String(error), tone: "bad" });
+  } finally {
+    guiding = false;
+  }
 }
 
 /**
@@ -176,6 +201,11 @@ export function menus(): { label: string; items: MenuItem[] }[] {
         { label: "Импортировать модель…", onSelect: () => void importModel(), hint: "STL, 3MF, OBJ: каждый объект файла — деталью на стол" },
         { label: "Снять версию…", onSelect: () => openLeft("versions") },
         {
+          label: "Инструкция по сборке…",
+          onSelect: () => void generateAssemblyGuide(),
+          hint: "HTML с картинками, крепежом и картой раскроя",
+        },
+        {
           label: "Выгрузить для печати",
           onSelect: () => void doc.exportParts(),
           disabled: doc.exporting || doc.building,
@@ -286,7 +316,7 @@ export function menus(): { label: string; items: MenuItem[] }[] {
         { heading: "Снизу" },
         // Пункт меню — такая же просьба, как кнопка в доке и «Агент» в строке
         // состояния: открывает вкладку И запускает claude, если он ещё не запущен.
-        { label: "Claude Code", onSelect: ui.askAgent },
+        { label: "Агент проекта", onSelect: ui.askAgent },
         { label: "Лента", onSelect: () => ui.showDock("log") },
       ],
     },

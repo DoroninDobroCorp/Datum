@@ -23,7 +23,7 @@ Datum — инженерный ИИ-редактор: детали, сборки
 
 | Что | Зачем | Обязательно |
 |---|---|---|
-| Linux, x86-64 | на нём Datum разрабатывается и проверяется | да |
+| Linux x86-64 или macOS | основной запуск проверен на Mac с Apple Silicon | да |
 | Python **3.11** | бэкенд; замок зависимостей собран именно под 3.11 | да |
 | Node.js 22.12+ и npm | окно (Electron 44, Vite) | да |
 | компилятор C++, `make`, Python 3 | сборка нативного модуля терминала `node-pty` | да |
@@ -40,7 +40,7 @@ x86-64) Intel MKL для быстрого решателя МКЭ — одна �
 ## Установка
 
 ```sh
-git clone https://github.com/HelpFreedom/Datum.git
+git clone -b workshop-macos https://github.com/DoroninDobroCorp/Datum.git
 cd Datum
 ```
 

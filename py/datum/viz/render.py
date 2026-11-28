@@ -190,7 +190,7 @@ def _draw_edges(image: np.ndarray, zbuf: np.ndarray, sx, sy, depth, edges, size,
 
 
 def _tile(verts, faces, adjacency, adj_edges, adj_angles, normals, camera: _Camera,
-          centre, scale, size, base, creases=None) -> np.ndarray:
+          centre, scale, size, base, creases=None, background=BACKGROUND) -> np.ndarray:
     w, h = size
     rel = verts - centre
     sx = rel @ camera.right * scale + w / 2
@@ -208,7 +208,7 @@ def _tile(verts, faces, adjacency, adj_edges, adj_angles, normals, camera: _Came
     # Цвет — один на деталь или свой у каждой грани (вид стола: детали разного цвета).
     shade = np.clip((base if base.ndim == 2 else base[None, :]) * lum[:, None], 0, 255)
     zbuf, color = _rasterize(sx, sy, depth, faces, shade, size)
-    image = np.where(np.isfinite(zbuf)[:, None], color, np.array(BACKGROUND, float))
+    image = np.where(np.isfinite(zbuf)[:, None], color, np.array(background, float))
     crease = adj_angles > math.radians(EDGE_ANGLE_DEG)
     if creases is not None:
         # Изломы — только там, где обе грани их хотят: у образца импорта
@@ -325,7 +325,7 @@ def _shadow(verts, faces, centre, points, key, normals=None) -> np.ndarray:
 
 
 def _tile_render(verts, faces, corner_n, area_colors, camera: _Camera, centre, scale,
-                 size) -> np.ndarray:
+                 size, background=BACKGROUND) -> np.ndarray:
     """Плитка с освещением: гладкие нормали, ключевой свет с тенью, блик, контур."""
     w, h = size
     rel = verts - centre
@@ -333,7 +333,7 @@ def _tile_render(verts, faces, corner_n, area_colors, camera: _Camera, centre, s
     sy = h / 2 - rel @ camera.up * scale
     depth = rel @ camera.toward * scale
     pix, dep, tri, w0, w1 = _cover_all(sx, sy, depth, faces, size)
-    image = np.tile(np.array(BACKGROUND, float), (w * h, 1))
+    image = np.tile(np.array(background, float), (w * h, 1))
     if pix.size:
         w2 = 1.0 - w0 - w1
         n = (corner_n[tri, 0] * w0[:, None] + corner_n[tri, 1] * w1[:, None]
@@ -372,7 +372,7 @@ def _tile_render(verts, faces, corner_n, area_colors, camera: _Camera, centre, s
 ARROW = (120, 214, 140)
 
 
-def _arrow(draw, cam, centre, scale, origin, tile, start, end, label, font) -> None:
+def _arrow(draw, cam, centre, scale, origin, tile, start, end, label, font, colour=ARROW) -> None:
     """Стрелка в плитке вида: линия с наконечником или кружок вдоль взгляда."""
     x, y = origin
 
@@ -389,22 +389,22 @@ def _arrow(draw, cam, centre, scale, origin, tile, start, end, label, font) -> N
         # Почти вдоль взгляда: к зрителю — точка в круге, от зрителя — крест.
         toward = float(along @ cam.toward) > 0
         r = 9
-        draw.ellipse([bx - r, by - r, bx + r, by + r], outline=ARROW, width=2)
+        draw.ellipse([bx - r, by - r, bx + r, by + r], outline=colour, width=2)
         if toward:
-            draw.ellipse([bx - 3, by - 3, bx + 3, by + 3], fill=ARROW)
+            draw.ellipse([bx - 3, by - 3, bx + 3, by + 3], fill=colour)
         else:
-            draw.line([bx - 6, by - 6, bx + 6, by + 6], fill=ARROW, width=2)
-            draw.line([bx - 6, by + 6, bx + 6, by - 6], fill=ARROW, width=2)
-        draw.text((bx + r + 4, by - 8), label, font=font, fill=ARROW)
+            draw.line([bx - 6, by - 6, bx + 6, by + 6], fill=colour, width=2)
+            draw.line([bx - 6, by + 6, bx + 6, by - 6], fill=colour, width=2)
+        draw.text((bx + r + 4, by - 8), label, font=font, fill=colour)
         return
-    draw.line([ax, ay, bx, by], fill=ARROW, width=3)
+    draw.line([ax, ay, bx, by], fill=colour, width=3)
     ux, uy = (bx - ax) / length, (by - ay) / length
     head = min(16.0, 0.35 * length)
     for side in (1, -1):
         hx = bx - head * ux + side * head * 0.45 * -uy
         hy = by - head * uy + side * head * 0.45 * ux
-        draw.line([bx, by, hx, hy], fill=ARROW, width=3)
-    draw.text((ax + 6, ay - 16), label, font=font, fill=ARROW)
+        draw.line([bx, by, hx, hy], fill=colour, width=3)
+    draw.text((ax + 6, ay - 16), label, font=font, fill=colour)
 
 
 #: Высота строки легенды в шапке листа, пикселей.
@@ -521,6 +521,9 @@ def render_views(verts: np.ndarray, faces: np.ndarray, *, title: str, note: str 
                  frame: tuple[tuple[float, float, float],
                               tuple[float, float, float]] | None = None,
                  cutaway: dict[str, np.ndarray] | None = None,
+                 annotations: bool = True,
+                 background: tuple[int, int, int] = BACKGROUND,
+                 arrow_color: tuple[int, int, int] = ARROW,
                  ) -> bytes:
     """Лист видов в PNG. Масштаб — один на все виды.
 
@@ -608,7 +611,7 @@ def render_views(verts: np.ndarray, faces: np.ndarray, *, title: str, note: str 
     legend_rows = _legend_rows(legend, small,
                                first=width - gap - (gap + 4 + big.getlength(title) + 24),
                                rest=width - 2 * gap - 4)
-    head = 44 + LEGEND_ROW * max(0, len(legend_rows) - 1)
+    head = 44 + LEGEND_ROW * max(0, len(legend_rows) - 1) if annotations else 0
     used = verts[np.unique(faces)]
     ext = used.max(0) - used.min(0)                # габарит — деталей, не стрелок
     footer = (f"габарит {ext[0]:.2f} × {ext[1]:.2f} × {ext[2]:.2f} мм (X × Y × Z), "
@@ -616,13 +619,14 @@ def render_views(verts: np.ndarray, faces: np.ndarray, *, title: str, note: str 
     # Длинная подпись переносится по словам: карта печатности пишет итоги и
     # пороги, и одной строкой они уходили за край листа.
     foot_lines = _wrap(footer, _font(13), width - 2 * gap - 8)
-    foot = 40 + 18 * (len(foot_lines) - 1)
+    foot = 40 + 18 * (len(foot_lines) - 1) if annotations else 0
     height = head + rows * tile + (rows + 1) * gap + foot
-    sheet = Image.new("RGB", (width, height), BACKGROUND)
+    sheet = Image.new("RGB", (width, height), background)
     draw = ImageDraw.Draw(sheet)
-    draw.text((gap + 4, 12), title, font=big, fill=TEXT)
+    if annotations:
+        draw.text((gap + 4, 12), title, font=big, fill=TEXT)
     # Каждая строка легенды — от правого края: образец цвета и имя.
-    for row, items in enumerate(legend_rows):
+    for row, items in enumerate(legend_rows if annotations else []):
         lx, ly = width - gap, LEGEND_ROW * row
         for name, hex_color in reversed(items):
             lx -= draw.textlength(name, font=small)
@@ -641,18 +645,18 @@ def render_views(verts: np.ndarray, faces: np.ndarray, *, title: str, note: str 
             sub_base = base[keep] if base.ndim == 2 else base
             if style == "render":
                 pixels = _tile_render(verts, sub, corner_n[keep], face_rgb[keep],
-                                      _camera(toward, up), centre, scale, (tile, tile))
+                                      _camera(toward, up), centre, scale, (tile, tile), background)
             else:
                 s_adj, s_edges, s_angles, s_normals = _feature_edges(verts, sub)
                 pixels = _tile(verts, sub, s_adj, s_edges, s_angles, s_normals,
                                _camera(toward, up), centre, scale, (tile, tile), sub_base,
-                               None if mask is None else mask[keep])
+                               None if mask is None else mask[keep], background)
         elif style == "render":
             pixels = _tile_render(verts, faces, corner_n, face_rgb, _camera(toward, up),
-                                  centre, scale, (tile, tile))
+                                  centre, scale, (tile, tile), background)
         else:
             pixels = _tile(verts, faces, adjacency, adj_edges, adj_angles, normals,
-                           _camera(toward, up), centre, scale, (tile, tile), base, mask)
+                           _camera(toward, up), centre, scale, (tile, tile), base, mask, background)
         x = gap + (k % cols) * (tile + gap)
         y = head + gap + (k // cols) * (tile + gap)
         sheet.paste(Image.fromarray(pixels), (x, y))
@@ -665,10 +669,11 @@ def render_views(verts: np.ndarray, faces: np.ndarray, *, title: str, note: str 
                 draw.ellipse([mx - 5, my - 5, mx + 5, my + 5], fill=MARK, outline=(28, 18, 3))
                 draw.text((mx + 7, my - 9), label, font=small, fill=MARK)
         for start, end, label in arrows:
-            _arrow(draw, cam, centre, scale, (x, y), tile, start, end, label, small)
-        draw.rectangle([x, y, x + tile - 1, y + tile - 1], outline=(57, 64, 78))
-        draw.text((x + 8, y + 6), name, font=small, fill=DIM)
-    for i, line in enumerate(foot_lines):
+            _arrow(draw, cam, centre, scale, (x, y), tile, start, end, label, small, arrow_color)
+        if annotations:
+            draw.rectangle([x, y, x + tile - 1, y + tile - 1], outline=(57, 64, 78))
+            draw.text((x + 8, y + 6), name, font=small, fill=DIM)
+    for i, line in enumerate(foot_lines if annotations else []):
         draw.text((gap + 4, height - foot + 12 + 18 * i), line, font=small, fill=DIM)
     buffer = io.BytesIO()
     sheet.save(buffer, format="PNG", optimize=True)

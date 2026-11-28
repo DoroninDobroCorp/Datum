@@ -80,8 +80,8 @@ def test_the_top_view_shows_a_hole_through_the_part():
 def test_the_one_scale_keeps_sizes_comparable():
     """Брусок 40 мм и брусок 20 мм на одном листе: ширина силуэта вдвое."""
     bars = union([box(0, 40, 0, 2, 0, 2), box(0, 20, 10, 12, 0, 2)])
-    img = _sheet(bars, tile=240, views=("сверху",))
-    gap, head = 8, 44
+    img = _sheet(bars, tile=240, views=("сверху",), annotations=False)
+    gap, head = 8, 0
     inner = img[head + gap + 3: head + gap + 237, gap + 3: gap + 237].astype(int)
     solid = np.abs(inner - BACKGROUND).sum(2) > 30
     # Ширина каждого бруска — самая частая длина строки силуэта; крайние
@@ -135,4 +135,7 @@ def test_a_long_legend_wraps_into_rows_instead_of_running_off_the_sheet():
                                                legend=legend[:3])))
     long = Image.open(io.BytesIO(render_views(verts, faces, title="стол", legend=legend)))
     assert long.width == short.width
-    assert long.height - short.height == LEGEND_ROW * (len(rows) - 1) > 0
+    title_end = 8 + 4 + _font(18).getlength("стол") + 24
+    actual = _legend_rows(legend, small, first=long.width - 8 - title_end,
+                          rest=long.width - 16 - 4)
+    assert long.height - short.height == LEGEND_ROW * (len(actual) - 1) > 0

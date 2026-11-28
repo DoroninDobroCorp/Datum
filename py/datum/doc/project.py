@@ -1224,7 +1224,7 @@ class Project:
         return [self._spec_from_decl(d) for d in decls] + list(self.custom_specs)
 
     def unread_params(self, run: CheckRun) -> list[str] | None:
-        """Параметры, которых не читает НИ ОДНА деталь и НИ ОДНА проверка.
+        """Параметры без обращений из деталей, проверок и ведомости раскроя.
 
         Почти всегда это ошибка: размер объявлен, но не использован — правят его,
         а деталь не меняется (в разборе sand3d так у 31 % программ). Чтения
@@ -1242,6 +1242,9 @@ class Project:
             read |= set(res.depends_on)
         for result in run.results:
             read |= set(result.depends_on)
+        for part in self.parts.values():
+            if part.stock:
+                read.update(v for v in part.stock.dimensions.values() if isinstance(v, str))
         for name in list(read):
             read |= set(self.params.depends_on(name))
         return sorted(p.name for p in self.params

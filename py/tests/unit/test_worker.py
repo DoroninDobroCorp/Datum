@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import signal
 import subprocess
+import sys
 import time
 
 import pytest
@@ -17,6 +18,7 @@ from datum.build.worker import (BuildWorker, LimitTooLow, WorkerLimits, _mb,
                                 current_vsize_mb, run_in_worker, stage)
 
 FAST = WorkerLimits(wall_seconds=20.0, grace_seconds=0.5)
+LINUX_VM = pytest.mark.skipif(sys.platform != "linux", reason="учёт виртуальной памяти Linux")
 
 
 # ------------------------------------------------------------------ обычный ход
@@ -52,7 +54,11 @@ def test_exception_becomes_a_result_not_a_crash():
 def test_memory_limit_is_enforced():
     """Предел берётся с запасом над уже занятым — иначе сорвётся сам запуск."""
     def job():
-        blob = bytearray(8_000_000_000)      # восемь гигабайт при пределе много меньше
+        blobs = []
+        for _ in range(80):
+            blobs.append(bytearray(8 * 1024**2))
+            time.sleep(0.01)                # опрос RSS успевает увидеть рост на macOS
+        blob = b"".join(blobs)
         return ({"status": "ok", "n": len(blob)}, b"")
 
     limit = int(current_vsize_mb()) + 512
@@ -172,6 +178,7 @@ def test_hard_crash_is_reported_not_propagated():
     assert "ядро" in out.message
 
 
+@LINUX_VM
 def test_a_crash_at_the_memory_limit_is_called_lack_of_memory():
     """Отказанный malloc в native-коде — это SIGSEGV, а не MemoryError.
 
@@ -268,44 +275,60 @@ def test_cancel_stops_a_long_job():
     assert time.perf_counter() - t0 < 5.0, "отмена не должна ждать долго"
 
 
-def test_cancel_kills_a_job_that_ignores_sigterm():
+def test_cancel_kills_a_job_that_ignores_sigterm(tmp_path):
     """SIGTERM не прерывает вычисление в C++ — на этот случай есть SIGKILL."""
-    def job():
+    def job(marker):
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        marker.write_text("ready")
         time.sleep(60)
 
-    w = BuildWorker(job, limits=WorkerLimits(wall_seconds=60.0, grace_seconds=0.5)).start()
-    time.sleep(0.3)
-    t0 = time.perf_counter()
-    w.cancel()
-    out = w.wait()
+    marker = tmp_path / "ready"
+    limits = WorkerLimits(wall_seconds=60.0, grace_seconds=0.5)
+    with BuildWorker(job, (marker,), limits=limits) as w:
+        w.start()
+        for _ in range(200):
+            if marker.is_file():
+                break
+            time.sleep(0.015)
+        assert marker.is_file(), "задача успела установить обработчик"
+        t0 = time.perf_counter()
+        w.cancel()
+        out = w.wait()
     assert out.status == "cancelled"
     assert out.exit_code == -signal.SIGKILL, "должен быть добит SIGKILL"
     assert time.perf_counter() - t0 < 5.0
 
 
-def test_whole_process_group_is_killed():
-    """Скрипт мог породить подпроцесс — сирот оставаться не должно."""
-    # Внук узнаётся по необычной длительности sleep, а не по комментарию в
-    # команде: bash в роли /bin/sh (Arch) исполняет единственную команду
-    # напрямую, и `sleep 120 # метка` превращался в голый `sleep 120` —
-    # тест не находил внука, хотя тот жил. dash (Debian) держал метку.
-    duration = "120.424242"
-    marker = r"^sleep 120\.424242$"
+def _process_alive(pid):
+    info = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)],
+                          capture_output=True, text=True).stdout.strip()
+    return bool(info and not info.startswith("Z"))
 
-    def job():
-        subprocess.Popen(["/bin/sh", "-c", f"sleep {duration}"])
+
+def test_whole_process_group_is_killed(tmp_path):
+    """Скрипт мог породить подпроцесс — сирот оставаться не должно."""
+    def job(marker):
+        child = subprocess.Popen(["sleep", "120"])
+        marker.write_text(str(child.pid))
         time.sleep(60)
 
-    w = BuildWorker(job, limits=WorkerLimits(wall_seconds=60.0, grace_seconds=0.5)).start()
-    time.sleep(0.6)
-    alive = subprocess.run(["pgrep", "-f", marker], capture_output=True, text=True)
-    assert alive.stdout.split(), "подпроцесс должен был запуститься"
-    w.cancel()
-    w.wait()
-    time.sleep(0.4)
-    left = subprocess.run(["pgrep", "-f", marker], capture_output=True, text=True)
-    assert not left.stdout.split(), f"остались сироты: {left.stdout.split()}"
+    marker = tmp_path / "grandchild"
+    limits = WorkerLimits(wall_seconds=60.0, grace_seconds=0.5)
+    with BuildWorker(job, (marker,), limits=limits) as worker:
+        worker.start()
+        for _ in range(200):
+            if marker.is_file():
+                break
+            time.sleep(0.025)
+        pid = int(marker.read_text())
+        assert _process_alive(pid)
+        worker.cancel()
+        assert worker.wait().status == "cancelled"
+    for _ in range(30):
+        if not _process_alive(pid):
+            break
+        time.sleep(0.025)
+    assert not _process_alive(pid)
 
 
 # ------------------------------------------------------------------ чистота
@@ -326,8 +349,6 @@ def test_no_temp_files_left_even_when_the_child_is_killed():
     time.sleep(0.2)
     w.cancel()
     assert w.wait().status == "cancelled"
-    with pytest.raises(LimitTooLow):
-        BuildWorker(_ok, limits=WorkerLimits(memory_mb=64)).start()
 
     after = {d for d in os.listdir("/tmp") if d.startswith("datum-worker-")}
     assert not (after - before), f"остались временные каталоги: {after - before}"
@@ -335,12 +356,15 @@ def test_no_temp_files_left_even_when_the_child_is_killed():
 
 def test_no_zombies_left():
 
-    out = subprocess.run(["ps", "-o", "stat=", "--ppid", str(os.getpid())],
-                         capture_output=True, text=True).stdout
-    assert not [l for l in out.split() if l.startswith("Z")], "остались зомби"
+    out = subprocess.run(["ps", "-Ao", "ppid=,stat="], capture_output=True,
+                         text=True, check=True).stdout
+    own = str(os.getpid())
+    assert not [stat for ppid, stat in map(str.split, out.splitlines())
+                if ppid == own and stat.startswith("Z")], "остались зомби"
 
 
 # ------------------------------------------------------------------ пол предела
+@LINUX_VM
 def test_limit_below_the_interpreter_footprint_is_refused():
     """Предел ниже уже занятого — не ограничение, а гарантированный сбой.
 
@@ -354,8 +378,12 @@ def test_limit_below_the_interpreter_footprint_is_refused():
 
 
 def test_current_footprint_is_measurable():
-    mb = current_vsize_mb()
-    assert mb > 10, "должно читаться из /proc/self/status"
+    if sys.platform == "darwin":
+        from datum.build.macos import resident_mb
+
+        assert resident_mb(os.getpid()) > 10
+    else:
+        assert current_vsize_mb() > 10
 
 
 def test_realistic_limit_is_accepted():
@@ -365,6 +393,7 @@ def test_realistic_limit_is_accepted():
 
 
 # ------------------------------------------------- подбираемый предел памяти
+@LINUX_VM
 def test_the_default_limit_is_headroom_above_the_parent(monkeypatch):
     """Умолчание — ЗАПАС СВЕРХ уже отображённого, а не абсолютный потолок.
 
@@ -383,6 +412,7 @@ def test_the_default_limit_is_headroom_above_the_parent(monkeypatch):
     assert WorkerLimits().memory_limit_mb() == module.DEFAULT_MEMORY_MB
 
 
+@LINUX_VM
 def test_an_explicit_limit_stays_a_hard_ceiling(monkeypatch):
     """Подстраивать заданное явно число значило бы молча отменять волю
     вызывающего — и заодно обессмыслить проверку «предел слишком мал»."""
@@ -394,6 +424,7 @@ def test_an_explicit_limit_stays_a_hard_ceiling(monkeypatch):
         BuildWorker(_ok, limits=WorkerLimits(memory_mb=64)).start()
 
 
+@LINUX_VM
 def test_the_limit_is_resolved_at_start_not_at_construction(monkeypatch):
     """Пределы держат в константе модуля, созданной при импорте, когда родитель
     ещё маленький. Подбирать предел тогда — значит подобрать не тот."""
@@ -422,28 +453,29 @@ def test_a_worker_dies_with_its_parent(tmp_path):
     marker = tmp_path / "pid.txt"
     script = f"""
 import os, time
+from pathlib import Path
 from datum.build.worker import BuildWorker
+marker = Path({str(marker)!r})
 def forever():
-    open({str(marker)!r}, "w").write(str(os.getpid()))
+    marker.write_text(str(os.getpid()))
     while True:
         pass
-BuildWorker(forever).start()
-time.sleep(2.0)
+worker = BuildWorker(forever).start()
+deadline = time.monotonic() + 12
+while not marker.is_file() and time.monotonic() < deadline:
+    time.sleep(0.05)
+if not marker.is_file():
+    raise RuntimeError("воркер не начал работу")
 os._exit(0)                      # родитель умирает, не дождавшись
 """
     # Вывод — в никуда, а не в канал: иначе без починки выживший воркер держал
     # бы канал открытым, и тест висел бы до таймаута вместо внятного провала.
     subprocess.run([sys.executable, "-c", script], cwd=os.getcwd(), timeout=60,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
     pid = int(marker.read_text())
     for _ in range(100):
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
+        if not _process_alive(pid):
             break
-        with open(f"/proc/{pid}/stat") as f:        # зомби без родителя — тоже конец
-            if f.read().split()[2] == "Z":
-                break
         time.sleep(0.05)
     else:
         os.kill(pid, 9)

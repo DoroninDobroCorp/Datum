@@ -96,6 +96,7 @@ export interface PartBuildEntry {
   error?: { reason: string; message: string };
   /** false — покупное или показное (`@part(printed=False)`): в проверках, не в выгрузке. */
   printed?: boolean;
+  stock?: { material: string; profile: string };
 }
 
 interface BuildResponse {

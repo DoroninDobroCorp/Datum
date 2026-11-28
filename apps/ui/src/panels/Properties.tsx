@@ -62,7 +62,8 @@ function PartProps({ name }: { name: string }) {
               "деталь"
             )}
             {hidden && " · спрятана"}
-            {entry?.printed === false && (
+            {entry?.stock && <span>{` · ${entry.stock.material}, ${entry.stock.profile}`}</span>}
+            {entry?.printed === false && !entry.stock && (
               <span title="@part(printed=False): участвует в проверках, но не выгружается и не режется">
                 {" · не печатается"}
               </span>
