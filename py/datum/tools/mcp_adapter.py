@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 
 from mcp.server.mcpserver import MCPServer
@@ -83,13 +84,14 @@ def build_server(name: str = "datum", version: str = "0.1.0") -> MCPServer:
     # Куда идти, решается на каждый вызов (см. `routed_callable`): сервер из
     # рукопожатия, сервер по объявлению для проекта вызова или свой процесс.
     endpoint = endpoint_from_env()
+    project_only = os.environ.get("DATUM_MCP_PROJECT_ONLY") == "1"
 
     for spec in OPS.values():
         if not spec.mcp:
             continue
         # Ответ — текстом (компактный JSON) и картинками, без структуры: см.
         # `_agent_tool`. Схема аргументов по-прежнему выводится из сигнатуры.
-        server.add_tool(_agent_tool(routed_callable(spec, endpoint), endpoint),
+        server.add_tool(_agent_tool(routed_callable(spec, endpoint, project_only=project_only), endpoint),
                         name=spec.name, title=spec.title, description=spec.description,
                         annotations=ToolAnnotations(readOnlyHint=spec.danger == "safe",
                                                     destructiveHint=spec.danger == "destructive",

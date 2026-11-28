@@ -195,6 +195,18 @@ def test_a_relative_project_path_is_resolved_by_the_agent(live_server, monkeypat
     assert [j["op"] for j in _jobs(info)] == ["project_info"]
 
 
+def test_project_only_mcp_stays_on_the_window_project(live_server):
+    from datum.tools.remote import routed_callable
+
+    project, info, _ = live_server
+    endpoint = Endpoint(info["port"], info["token"], info["project"], info["pid"])
+    call = routed_callable(OPS["project_info"], endpoint, project_only=True)
+    assert "открытого проекта" in asyncio.run(call(project=str(project.parent)))["error"]
+    assert not _jobs(info)
+    assert asyncio.run(call())["name"] == "latch"
+    assert [j["op"] for j in _jobs(info)] == ["project_info"]
+
+
 def test_the_announcement_is_withdrawn_when_the_server_stops(tmp_path, monkeypatch):
     """После SIGTERM uvicorn заново поднимает сигнал, и `finally` не доходит:
     снимать объявление приходится при остановке приложения."""

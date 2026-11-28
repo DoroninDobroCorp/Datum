@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 from pathlib import Path
 
 from datum.server.events import EventHub
@@ -58,8 +59,11 @@ async def watch_project(root: Path, hub: EventHub, *, debounce_ms: int = 300,
     from watchfiles import awatch
 
     root = Path(root).resolve()
+    # FSEvents может прислать изменения, сделанные до открытия проекта.
+    # Опрос на macOS берёт начальное состояние при запуске наблюдателя.
     async for changes in awatch(root, watch_filter=lambda _c, p: relevant(root, p),
                                 debounce=debounce_ms, stop_event=stop,
+                                force_polling=True if sys.platform == "darwin" else None,
                                 recursive=True):
         paths = sorted({str(Path(p).resolve().relative_to(root)) for _c, p in changes})
         if paths:

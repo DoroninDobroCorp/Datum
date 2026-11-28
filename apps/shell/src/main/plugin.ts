@@ -57,8 +57,11 @@ export function codexArgs(project: string, handshake: string, env = process.env)
     "Генерируй инструкцию через assembly_guide после проверки сборки и ведомости.",
   ].join(" ");
   const mcp = `{ command = ${JSON.stringify(pythonExe)}, args = ["-m", "datum.cli", "mcp", "--stdio"], `
-    + `env = { DATUM_HANDSHAKE = ${JSON.stringify(handshake)} }, `
-    + "enabled = true, required = true, startup_timeout_sec = 30, tool_timeout_sec = 1800 }";
+    + `env = { DATUM_HANDSHAKE = ${JSON.stringify(handshake)}, DATUM_MCP_PROJECT_ONLY = "1" }, `
+    + "enabled = true, required = true, startup_timeout_sec = 30, tool_timeout_sec = 1800, "
+    // То же действие, что «Файл → Инструкция по сборке»: запись в output/guide
+    // открытого проекта. Прочие операции используют политику самого Codex.
+    + 'tools = { assembly_guide = { approval_mode = "approve" } } }';
   args.push("-c", `mcp_servers.datum=${mcp}`, "-c", `developer_instructions=${JSON.stringify(instructions)}`);
   if (env.DATUM_CODEX_MODEL) args.push("-m", env.DATUM_CODEX_MODEL);
   if (env.DATUM_CODEX_EFFORT) {

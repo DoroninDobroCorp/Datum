@@ -155,7 +155,8 @@ def find_endpoint(project: str) -> Endpoint | None:
     return None
 
 
-def routed_callable(spec: OpSpec, pinned: Endpoint | None = None) -> Callable:
+def routed_callable(spec: OpSpec, pinned: Endpoint | None = None, *,
+                    project_only: bool = False) -> Callable:
     """Операция для MCP: на сервер, если он жив и открыт на этом проекте, иначе — у себя.
 
     Решение принимается НА КАЖДЫЙ ВЫЗОВ, а не при старте:
@@ -166,6 +167,7 @@ def routed_callable(spec: OpSpec, pinned: Endpoint | None = None) -> Callable:
         «сервер недоступен» на всё подряд.
     Операции без проекта (состояние, каталог, самопроверка решателя, диагностика
     отдельного файла) всегда считаются у себя: окну они не интересны.
+    В режиме project_only адресуем проект через сервер открытого окна.
     """
     from datum.tools.isolate import isolated_callable
 
@@ -207,6 +209,15 @@ def routed_callable(spec: OpSpec, pinned: Endpoint | None = None) -> Callable:
         project = kwargs.get("project") or (pinned.project if pinned else "")
         if project:
             kwargs = {**kwargs, "project": os.path.abspath(str(project))}
+        if project_only:
+            if pinned is None or not await asyncio.to_thread(endpoint_alive, pinned):
+                return {"error": "сервер открытого проекта недоступен",
+                        "report": "ОШИБКА: сервер открытого проекта недоступен"}
+            if os.path.realpath(str(project)) != os.path.realpath(pinned.project):
+                return {"error": "операция доступна для открытого проекта Datum",
+                        "report": "ОШИБКА: откройте нужный проект в окне Datum"}
+            payload = {k: v for k, v in kwargs.items() if v is not None}
+            return await asyncio.to_thread(_post, pinned, spec.name, payload)
         target = None
         if pinned is not None and (not project or os.path.realpath(kwargs["project"])
                                    == os.path.realpath(pinned.project or kwargs["project"])):
