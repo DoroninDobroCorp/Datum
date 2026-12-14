@@ -1,0 +1,61 @@
+- id: каркас.прочность
+  use: frame_strength
+
+- id: каркас.оптимальность
+  use: sizing_efficiency
+
+- id: полка.крепёж_левый
+  use: fastener_joint
+  args:
+    part: "@Полка"
+    against: "@Левая опора"
+    positions: [[19.0, 45.0, 88.0], [19.0, 135.0, 88.0]]
+    axis: "-Z"
+    d_outer: 4.0
+    length: 40.0
+    pilot_d: 2.5
+    material_part: "Берёзовая фанера"
+    material_against: "Сосна"
+    force: [20.0, 0.0, -60.0]
+
+- id: полка.клей_левый
+  use: glue_joint
+  args:
+    part: "@Полка"
+    against: "@Левая опора"
+    material_part: "Берёзовая фанера"
+    material_against: "Сосна"
+    adhesive: "PVA_D3"
+    force: [20.0, 0.0, 0.0]
+
+- id: бортик.крепёж
+  use: fastener_joint
+  args:
+    part: "@Задний бортик"
+    against: "@Полка"
+    positions: [[45.0, 167.5, 90.0], [180.0, 167.5, 90.0], [315.0, 167.5, 90.0]]
+    axis: "-Z"
+    d_outer: 3.5
+    length: 16.0
+    pilot_d: 2.2
+    head: "pan"
+    material_part: "Сталь"
+    material_against: "Берёзовая фанера"
+    force: [15.0, 20.0, 0.0]
+
+- id: полка.доступ_инструмента
+  use: tool_access
+  args:
+    part: "@Полка"
+    obstacles: ["@Левая опора", "@Правая опора"]
+    positions: [[19.0, 45.0, 88.0], [19.0, 135.0, 88.0], [341.0, 45.0, 88.0], [341.0, 135.0, 88.0]]
+    axis: "-Z"
+
+- id: полка.соосность_отверстий
+  use: hole_alignment
+  args:
+    part: "@Полка"
+    against: "@Левая опора"
+    positions: [[19.0, 45.0, 88.0], [19.0, 135.0, 88.0]]
+    axis: "-Z"
+    clearance_d: "${params.WOOD_HOLE}"

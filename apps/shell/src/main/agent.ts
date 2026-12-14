@@ -11,8 +11,9 @@ import * as path from "node:path";
 import { pythonExe } from "./paths";
 import { Backlog } from "./backlog";
 import { agentArgs, codexArgs } from "./plugin";
+import { agyArgs } from "./agy";
 
-export type AgentProvider = "claude" | "codex";
+export type AgentProvider = "claude" | "codex" | "agy";
 
 export interface AgentEndpoint {
   port: number;
@@ -29,7 +30,7 @@ function runtimeDir(): string {
 }
 
 /** Найти системный `claude`. Свой мы не носим и не подменяем. */
-function findAgent(provider: AgentProvider): string | null {
+function findAgent(provider: Exclude<AgentProvider, "agy">): string | null {
   const explicit = provider === "codex" ? process.env.DATUM_CODEX : process.env.DATUM_CLAUDE;
   if (explicit) return fs.existsSync(explicit) ? explicit : null;
   const candidates = [
@@ -82,6 +83,9 @@ export class Agent {
    * путь.
    */
   private prepare(endpoint: AgentEndpoint, provider: AgentProvider) {
+    if (provider === "agy") {
+      return { ok: true as const, args: agyArgs(endpoint.project) };
+    }
     const dir = runtimeDir();
     const tag = randomUUID();
 
@@ -134,7 +138,7 @@ export class Agent {
       return { ok: true, backlog: this.backlog.text() };
     }
 
-    const executable = findAgent(provider);
+    const executable = provider === "agy" ? "/usr/bin/ssh" : findAgent(provider);
     if (!executable) {
       const variable = provider === "codex" ? "DATUM_CODEX" : "DATUM_CLAUDE";
       return {

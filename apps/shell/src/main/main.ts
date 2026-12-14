@@ -375,8 +375,8 @@ ipcMain.on("datum:layout:save", (_event, data: unknown) => saveLayout(data));
 // ошибки в нём.
 ipcMain.handle("datum:agent:start", (_event, size: { cols: number; rows: number; provider?: unknown }) => {
   if (!handshake) return { ok: false, error: "сервер ещё не готов" };
-  if (size.provider !== undefined && size.provider !== "codex" && size.provider !== "claude") {
-    return { ok: false, error: "выберите Codex или Claude Code" };
+  if (size.provider !== undefined && size.provider !== "codex" && size.provider !== "claude" && size.provider !== "agy") {
+    return { ok: false, error: "выберите Codex, Claude Code или Gemini (SSH)" };
   }
   return agent.start(
     { port: handshake.port, token: handshake.token, project: handshake.project },

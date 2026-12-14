@@ -153,6 +153,28 @@ DATUM_CODEX_MODEL=gpt-6.2-sol DATUM_CODEX_EFFORT=xhigh scripts/datum examples/wo
 `DATUM_CLAUDE_MODEL=sonnet` или `opus` и `DATUM_CLAUDE_EFFORT=xhigh`
 либо выберите модель в самом Claude Code.
 
+### Gemini через SSH
+
+Пункт «Запустить Gemini (SSH)» открывает Antigravity CLI в серверной копии
+текущего проекта. Серверу нужен SSH-вход без интерактивного пароля и настроенный
+`sudo -n /usr/local/sbin/agy-shell`, запускающий `agy` от отдельного пользователя.
+Привязки хранятся в `${XDG_CONFIG_HOME:-~/.config}/datum/agy-projects.json`.
+Ключ — абсолютный путь локального проекта, а `host` — имя из конфигурации SSH.
+
+```json
+{
+  "/absolute/local/project": {
+    "host": "server",
+    "directory": "/home/agy/work/project",
+    "model": "gemini-4-carbon-high"
+  }
+}
+```
+
+Модель сверяйте с `ssh server agy models`. Загрузите исходники в указанный
+серверный каталог перед первым запуском. После работы перенесите изменённые
+файлы проекта обратно для локальной сборки и просмотра в Datum.
+
 ## Под капотом
 
 Всё, что делает агент, — открытые файлы и команды, которыми можно

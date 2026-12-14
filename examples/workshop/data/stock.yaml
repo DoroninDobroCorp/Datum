@@ -4,3 +4,6 @@ sections:
   38x70:
     - {id: A1, length_mm: 430, width_mm: 38, thickness_mm: 70, status: confirmed}
     - {id: A2, length_mm: 970, status: historical}
+sheets:
+  plywood_18:
+    - {id: S1, length_mm: 610, width_mm: 400, thickness_mm: 18, grain_axis: length, status: confirmed}

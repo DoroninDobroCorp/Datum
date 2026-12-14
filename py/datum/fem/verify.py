@@ -45,6 +45,7 @@ from typing import Callable
 import numpy as np
 
 from datum.fem.model import Bar, FemError, Material
+from datum.fem.orthotropic import OrthotropicMaterial
 from datum.fem.solve import Divisions, Solution, pure_bending, tension
 
 __all__ = ["Verification", "CaseResult", "verify", "patch_test",
@@ -367,20 +368,27 @@ def _patch(mesh, material: Material, field, element=None, *, system=None,
     return error, len(inner), (time.perf_counter() - t0) * 1000
 
 
-def patch_test(mesh, material: Material, *, element=None, stiffness=None) -> Verification:
+def _ortho_tension_field(p: np.ndarray, mat: OrthotropicMaterial, axis: int = 0) -> np.ndarray:
+    """Одноосное растяжение ортотропного тела вдоль главной оси `axis` (0 или 1) в глобальных координатах."""
+    R = mat.rotation_matrix()
+    p_loc = R.T @ p  # 3×N в осях материала
+    S = mat.compliance_local()
+    e = PATCH_STRAIN
+    # Единичное напряжение σ_axis = e / S[axis, axis] → ε_k = S[k, axis] * σ_axis
+    sig_val = e / S[axis, axis]
+    eps1 = S[0, axis] * sig_val
+    eps2 = S[1, axis] * sig_val
+    eps3 = S[2, axis] * sig_val
+    u_loc = np.stack([eps1 * p_loc[0], eps2 * p_loc[1], eps3 * p_loc[2]])
+    return R @ u_loc
+
+
+def patch_test(mesh, material: Material | OrthotropicMaterial, *, element=None,
+               stiffness=None) -> Verification:
     """Тест заплаты: точное решение на границе обязано воспроизвестись внутри.
 
-    Эталоны из `verify()` держатся на плоскостях симметрии и годятся только
-    для структурированной сетки бруса. У сетки произвольного тела таких
-    плоскостей нет вовсе — у бруска 40×10×2, разбитого fTetWild, на плоскость
-    y=0 попало пять узлов из двухсот. Тест заплаты этого не требует: он
-    защемляет ВСЮ границу точным решением и смотрит, что получилось внутри.
-
-    ОСТОРОЖНО С ПРАВИЛЬНОЙ СЕТКОЙ. На структурированной сетке квадратичное поле
-    воспроизводит и ЛИНЕЙНЫЙ элемент — до 2e-15, хотя представить квадратику он
-    не может. Это не чудо, а симметрия сетки, которая ему льстит. На сетке
-    fTetWild тот же P1 даёт 1.3e-3, то есть проваливается, как и положено.
-    Отсюда правило: элемент проверяют на НЕПРАВИЛЬНОЙ сетке.
+    Поддерживает как изотропный `Material` (линейное растяжение + квадратичный изгиб),
+    так и 3D-ортотропный `OrthotropicMaterial` (одноосное растяжение вдоль и поперёк главной оси).
     """
     from datum.fem.solve import spd_factor
 
@@ -388,6 +396,15 @@ def patch_test(mesh, material: Material, *, element=None, stiffness=None) -> Ver
     _, K, _, inner_dofs = system
     factor = spd_factor(K[inner_dofs][:, inner_dofs])      # одна на оба поля
     cases = []
+    if isinstance(material, OrthotropicMaterial):
+        for name, ax in (("заплата: ортотропия вдоль оси 1", 0),
+                         ("заплата: ортотропия поперёк (ось 2)", 1)):
+            field_fn = lambda pts, _nu, _m=material, _a=ax: _ortho_tension_field(pts, _m, _a)
+            error, inner, ms = _patch(mesh, material, field_fn, element, system=system, factor=factor)
+            cases.append(CaseResult(name, error, TOL_PATCH, inner, ms,
+                                    note=f"внутренних степеней свободы {inner}"))
+        return Verification(cases=tuple(cases), material=material.name)
+
     for name, field, tol in (("заплата: линейное поле", _linear_field, TOL_PATCH),
                              ("заплата: квадратичное поле", _quadratic_field, TOL_PATCH)):
         error, inner, ms = _patch(mesh, material, field, element, system=system, factor=factor)

@@ -472,3 +472,152 @@ async def sweep_assumed(
         return d
 
     return _guard(run)
+
+
+@op("fem_contact_solve", cli_name="fem-contact", group="проверки",
+    isolate=True,
+    title="3D-контактный МКЭ через внешний CalculiX (ccx)",
+    summary=("Запустить нелинейный 3D-расчёт с односторонним контактом, трением и преднатягом "
+             "через внешний системный бинарник CalculiX `ccx` (GPL-2.0, не входит в pip). "
+             "Если `ccx` не установлен, возвращает вежливую инструкцию по установке."))
+async def fem_contact_solve(
+    project: Project,
+    part: Annotated[str, Arg(help="имя детали проекта")],
+    fixed: Annotated[Face, Arg(help="неподвижная грань: z_min, x_min, …")] = "z_min",
+    load: Annotated[Face, Arg(help="нагруженная грань: z_max, x_max, …")] = "z_max",
+    force: Annotated[list[float] | None, Arg(help="вектор силы [Fx, Fy, Fz], Н")] = None,
+    poisson: Annotated[float | None, Arg(help="коэффициент Пуассона для изотропной детали без Stock")] = None,
+    edge: Annotated[float, Arg(help="относительная длина ребра сетки fTetWild (0.03…0.2)")] = 0.08,
+    timeout_s: Annotated[float, Arg(help="таймаут процесса ccx, с")] = 120.0,
+) -> dict[str, Any]:
+    def run():
+        import math
+
+        import numpy as np
+
+        from datum.doc.materials import resolve_workshop_material
+        from datum.fem.ccx import ccx_available, p2_to_c3d10, run_ccx, write_ccx_inp
+        from datum.fem.model import Material
+        from datum.fem.orthotropic import OrthotropicMaterial
+        from datum.fem.tetmesh import mesher_available, tet_mesh as make_tetmesh
+
+        if not isinstance(edge, (int, float)) or isinstance(edge, bool) or not math.isfinite(edge) or not (0.01 <= edge <= 0.5):
+            return _err(f"edge должен быть в 0.01…0.5, получено {edge!r}")
+        if poisson is not None and (
+            not isinstance(poisson, (int, float)) or isinstance(poisson, bool)
+            or not math.isfinite(poisson) or not (0.0 < float(poisson) < 0.49)
+        ):
+            return _err(f"poisson должен быть в (0, 0.49), получено {poisson!r}")
+        if not isinstance(timeout_s, (int, float)) or isinstance(timeout_s, bool) or not math.isfinite(timeout_s) or not (0.1 <= timeout_s <= 3600.0):
+            return _err(f"timeout_s должен быть в 0.1…3600 с, получено {timeout_s!r}")
+        fvec = force if force is not None else [0.0, 0.0, -50.0]
+        if (not isinstance(fvec, (list, tuple)) or len(fvec) != 3
+                or not all(isinstance(v, (int, float)) and not isinstance(v, bool)
+                           and math.isfinite(float(v)) and abs(float(v)) <= 1e9 for v in fvec)):
+            return _err(f"force должен быть вектором из 3 конечных чисел [Fx, Fy, Fz], получено {fvec!r}")
+
+        binary = ccx_available()
+        if not binary:
+            msg = (
+                "Внешний решатель CalculiX (`ccx`) не установлен. "
+                "Установите его командой `brew install calculix-ccx` (macOS) или "
+                "`sudo apt install calculix-ccx` (Linux), либо задайте путь в `DATUM_CCX`. "
+                "Для большинства сборок достаточно встроенных решателей `frame_solve` и `fem_solve`."
+            )
+            return {"ok": False, "available": False, "error": msg, "report": msg}
+
+        pr = open_project(project)
+        if part not in pr.parts:
+            return _err(f"деталь {part!r} не найдена; есть: {sorted(pr.parts)}")
+        built = pr.build([part])
+        if not built[part].ok:
+            return _err(f"деталь {part!r} не собралась")
+        solid = built[part].solid
+
+        from datum.checks.joints import resolve_grain_vector
+        from datum.doc.materials import resolve_workshop_material
+
+        pdef = pr.parts[part]
+        mat: Material | OrthotropicMaterial
+        if pdef.stock is not None:
+            wm = resolve_workshop_material(pdef.stock.material)
+            if wm is None:
+                return _err(
+                    f"неизвестный материал заготовки {pdef.stock.material!r} у детали {part!r}; "
+                    f"задайте породу из каталога материалов"
+                )
+            gvec = resolve_grain_vector(solid, pdef.stock.grain_dir)
+            gdir: str | tuple[float, float, float] = (
+                (float(gvec[0]), float(gvec[1]), float(gvec[2])) if gvec is not None else "+X"
+            )
+            ndir: tuple[float, float, float] | None = None
+            if wm.kind == "sheet_wood":
+                from datum.geom.measure import extents as solid_extents
+                ext_xyz = solid_extents(solid)
+                g_arr = np.asarray(gvec if gvec is not None else (1.0, 0.0, 0.0), dtype=float)
+                # Нормаль по толщине листа — ось наименьшего габарита, ортогональная направлению волокон.
+                for ax_i in np.argsort(ext_xyz):
+                    cand = np.zeros(3, dtype=float)
+                    cand[int(ax_i)] = 1.0
+                    if abs(float(np.dot(cand, g_arr))) < 0.85:
+                        ndir = (float(cand[0]), float(cand[1]), float(cand[2]))
+                        break
+            mat = OrthotropicMaterial.from_timber(wm, grain_dir=gdir, normal_dir=ndir)
+        else:
+            vals = pr.params.resolve()
+            if "MAT_E" not in vals:
+                return _err(
+                    f"у детали {part!r} нет заготовки Stock и не задан параметр MAT_E "
+                    f"в проекте — добавьте материал в datum.toml или params/base.yaml"
+                )
+            nu_val = (
+                float(poisson) if poisson is not None
+                else (float(vals["MAT_NU"]) if "MAT_NU" in vals else None)
+            )
+            if nu_val is None:
+                return _err(
+                    f"для детали {part!r} без заготовки Stock задайте аргумент poisson или параметр MAT_NU"
+                )
+            mat = Material(modulus=float(vals["MAT_E"]), poisson=nu_val, name=getattr(pr, "material", None) or "материал проекта")
+
+        if not mesher_available():
+            return _err("сеточный генератор fTetWild (pytetwild) не установлен — установите extra [mesh]")
+        tm = make_tetmesh(solid, edge_relative=edge)
+        mesh = tm.skfem()
+        nodes_xyz, c3d10 = p2_to_c3d10(mesh)
+
+        ax_map = {"x": 0, "y": 1, "z": 2}
+        def _nodes_on(face_spec: str) -> np.ndarray:
+            a, side = face_spec.split("_")
+            idx = ax_map[a]
+            target = nodes_xyz[:, idx].max() if side == "max" else nodes_xyz[:, idx].min()
+            tol = max(tm.envelope_mm * 2.0, 0.25)
+            return np.where(np.abs(nodes_xyz[:, idx] - target) <= tol)[0] + 1
+
+        fix_n = _nodes_on(fixed)
+        load_n = _nodes_on(load)
+        if not len(fix_n) or not len(load_n):
+            return _err(f"не найдены узлы на грани {fixed!r} или {load!r}")
+        nodal_loads = [
+            (int(nid), dof + 1, float(fvec[dof]) / len(load_n))
+            for nid in load_n for dof in range(3) if abs(fvec[dof]) > 1e-12
+        ]
+        inp = write_ccx_inp(nodes_xyz, c3d10, mat, fixed_nodes_1based=fix_n, nodal_loads=nodal_loads)
+        res = run_ccx(inp, cache_root=pr.root / ".datum" / "ccx", timeout_s=timeout_s, ccx_bin=binary)
+
+        return {
+            "ok": True,
+            "available": True,
+            "max_displacement_mm": round(res.max_displacement_mm, 4),
+            "peak_vm_mpa": round(res.peak_vm_mpa, 3),
+            "vm_p99_mpa": round(res.vm_p99_mpa, 3),
+            "reactions_n": list(res.reactions_n) if res.reactions_n else None,
+            "ms": round(res.ms, 1),
+            "report": (
+                f"CalculiX ({part}, {len(nodes_xyz)} узлов C3D10, {res.ms:.0f} мс): "
+                f"макс. перемещение {res.max_displacement_mm:.4f} мм, "
+                f"Мизес пик {res.peak_vm_mpa:.2f} МПа (p99 {res.vm_p99_mpa:.2f} МПа)"
+            ),
+        }
+
+    return _guard(run)

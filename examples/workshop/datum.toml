@@ -2,5 +2,8 @@ schema = 1
 name = "Настольная полка из фанеры и стали"
 units = "mm"
 
+[workshop]
+domain = "workshop"
+
 [build]
 guard = "checkpoint"

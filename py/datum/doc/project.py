@@ -31,6 +31,8 @@ from datum.build.context import (FreshSourceLoader, forget_project_lib, use_para
 from datum.build.part import PARTS, BuildResult, PartDef, build_part, clear_parts
 from datum.checks.library import LIBRARY, PartFnRef, PartRef, resolve_args
 from datum.doc.assembly import Assembly, AssemblyError
+from datum.doc.connections import connection_referenced_params
+from datum.doc.loads import Loads, LoadsError
 from datum.checks.result import CheckResult, CheckRun
 from datum.checks.runner import CheckSpec, Sensitivity, run_checks, sweep_assumed
 from datum.doc.params import ParamProxy, ParamRegistry
@@ -95,6 +97,14 @@ def _validate_manifest(manifest: dict) -> None:
     if unknown:
         raise bad("[print]", f"непонятные ключи {unknown}; известны: {', '.join(SETTING_KEYS)}")
 
+    workshop = manifest.get("workshop", {})
+    if not isinstance(workshop, dict):
+        raise bad("[workshop]", "ожидалась таблица (domain = 'workshop' | 'printing' | 'hybrid')")
+    if "domain" in workshop:
+        dom = workshop["domain"]
+        if dom not in ("workshop", "printing", "hybrid"):
+            raise bad("workshop.domain", f"{dom!r}, а допустимо: workshop, printing или hybrid")
+
 
 def _load_module(path: Path, name: str):
     # Из исходника, без .pyc: иначе правка в ту же секунду без смены размера
@@ -143,6 +153,8 @@ class Project:
     custom_specs: list[CheckSpec] = field(default_factory=list)
     #: порядок сборки; из него выводятся проверки собираемости
     assembly: Assembly = field(default_factory=Assembly)
+    #: сценарии нагружения, опоры и целевой запас (loads.yaml)
+    loads: Loads | None = None
     #: кеш проверок в пределах прогона: (деталь, отпечаток, аргументы) → (тело, чтения)
     _cache: dict = field(default_factory=dict, repr=False)
     #: кеш сборок на диске; создаётся лениво
@@ -172,10 +184,12 @@ class Project:
             raise ProjectError(f"нет каталога проекта: {root}")
 
         manifest = dict(DEFAULT_MANIFEST)
+        raw_toml: dict[str, Any] = {}
         toml = root / "datum.toml"
         if toml.is_file():
             try:
-                manifest.update(tomllib.loads(toml.read_text(encoding="utf-8")))
+                raw_toml = tomllib.loads(toml.read_text(encoding="utf-8"))
+                manifest.update(raw_toml)
             except tomllib.TOMLDecodeError as e:
                 raise ProjectError(f"datum.toml: {e}") from e
         elif not any((root / sub).exists() for sub in ("parts", "checks", "params")):
@@ -188,12 +202,6 @@ class Project:
 
         params_file = root / "params" / "base.yaml"
         params = ParamRegistry.load(params_file) if params_file.is_file() else ParamRegistry()
-        # Свойства пластика из каталога — параметрами MAT_* с происхождением,
-        # если проект не объявил своих (doc/materials.py).
-        from datum.doc.materials import material_params
-
-        params = params.with_defaults(
-            material_params(str(manifest.get("printer", {}).get("material", "PLA"))))
 
         # Скрипты деталей регистрируются глобально, поэтому набор чистится перед
         # загрузкой и снимается сразу после — иначе проекты перетекали бы друг в друга.
@@ -223,6 +231,26 @@ class Project:
             mechanisms = dict(MECHANISMS)
         clear_parts()
         clear_mechanisms()
+
+        # Свойства материалов из каталогов — параметрами MAT_* с происхождением.
+        # В столярных/мастерских проектах без [printer] не подмешиваем PLA,
+        # но для каждой породы из Stock.material инжектируем её MAT_<CODE>_*.
+        from datum.doc.materials import adhesive_params, material_params, workshop_material_params
+
+        explicit_domain = str((manifest.get("workshop") or {}).get("domain", "")).strip()
+        has_printer_section = "printer" in raw_toml
+        has_stock_parts = any(pdef.stock is not None for pdef in parts.values())
+        has_printed_parts = any(pdef.printed for pdef in parts.values())
+        is_pure_workshop = (
+            (explicit_domain == "workshop" and not has_printer_section)
+            or (not explicit_domain and not has_printer_section and has_stock_parts and not has_printed_parts)
+        )
+        if not is_pure_workshop:
+            params = params.with_defaults(
+                material_params(str(manifest.get("printer", {}).get("material", "PLA"))))
+        for pdef in parts.values():
+            if pdef.stock is not None:
+                params = params.with_defaults(workshop_material_params(pdef.stock.material))
 
         from datum.doc import placement as _placement
 
@@ -272,6 +300,18 @@ class Project:
                 raise ProjectError(
                     f"assembly.yaml: в порядке сборки нет таких деталей: {missing}; "
                     f"есть: {sorted(parts)}" + (f". Подсказка: {tip}" if tip else ""))
+            for conn in assembly.all_connections():
+                if conn.glue is not None:
+                    params = params.with_defaults(adhesive_params(conn.glue.adhesive))
+
+        loads_yaml = root / "loads.yaml"
+        loads: Loads | None = None
+        if loads_yaml.is_file():
+            try:
+                loads = Loads.load(loads_yaml)
+                loads.validate_parts(parts, where=loads_yaml.name)
+            except LoadsError as e:
+                raise ProjectError(str(e)) from e
 
         custom: list[CheckSpec] = []
         custom_py = root / "checks" / "custom.py"
@@ -288,7 +328,7 @@ class Project:
 
         project = Project(root=root, manifest=manifest, params=params, parts=parts,
                           check_decls=decls, custom_specs=custom, assembly=assembly,
-                          placements=placements, part_files=part_files,
+                          loads=loads, placements=placements, part_files=part_files,
                           mechanisms=mechanisms, mechanism_files=mechanism_files)
         project.custom_specs = [project._wrap_custom(spec) for spec in custom]
         project._validate_checks()
@@ -353,6 +393,20 @@ class Project:
             self._disk = BuildCache(self.root / ".datum" / "cache",
                                     budget_mb=int(cfg.get("budget_mb", 2048)))
         return self._disk
+
+    @property
+    def domain(self) -> str:
+        """Область проекта: workshop, printing или hybrid."""
+        explicit = str((self.manifest.get("workshop") or {}).get("domain", "")).strip()
+        if explicit in ("workshop", "printing", "hybrid"):
+            return explicit
+        has_stock = any(p.stock is not None for p in self.parts.values())
+        has_printed = any(p.printed for p in self.parts.values())
+        if has_stock and has_printed:
+            return "hybrid"
+        if has_stock:
+            return "workshop"
+        return "printing"
 
     @property
     def bed(self) -> tuple[float, float, float]:
@@ -843,6 +897,10 @@ class Project:
                                             geometry=_entry.name == "sim_clearance")
                 args.setdefault("name", f"{mname} «{sname}»")
                 args.setdefault("id", _id)
+            elif _entry.group == "frame":
+                args["project"] = self
+                args["proxy"] = proxy
+                args.setdefault("name", _id.rsplit(".", 1)[0] if "." in _id else _id)
             formula = not _entry.solid_args and not _entry.fn_args
             if (_entry.group == "machine" or formula) and "name" not in args \
                     and "name" in _accepts(_entry):
@@ -1204,6 +1262,22 @@ class Project:
                 out.append({"id": f"{name}.без_висящего", "use": "no_floating_body",
                             "args": {"part": f"@{name}"}, "baseline": True,
                             "severity": "warn"})
+            if pdef.stock is not None and ("stock_matches_geometry", f"@{name}") not in own:
+                dim_args = {
+                    k: (f"${{params.{v}}}" if isinstance(v, str) else v)
+                    for k, v in pdef.stock.dimensions.items()
+                }
+                out.append({
+                    "id": f"{name}.заготовка",
+                    "use": "stock_matches_geometry",
+                    "args": {
+                        "part": f"@{name}",
+                        "dimensions": dim_args,
+                        "operation": pdef.stock.operation,
+                        "name": name,
+                    },
+                    "baseline": True,
+                })
             if not pdef.printed:
                 continue                 # покупное и показное: «напечатается ли» — не о нём
             for use, tail in self.BASELINE:
@@ -1245,6 +1319,9 @@ class Project:
         for part in self.parts.values():
             if part.stock:
                 read.update(v for v in part.stock.dimensions.values() if isinstance(v, str))
+        if self.loads is not None:
+            read |= self.loads.referenced_params()
+        read |= connection_referenced_params(self.assembly.all_connections())
         for name in list(read):
             read |= set(self.params.depends_on(name))
         return sorted(p.name for p in self.params

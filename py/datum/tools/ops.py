@@ -68,3 +68,4 @@ from datum.tools import ops_lessons  # noqa: E402,F401
 from datum.tools import ops_multi  # noqa: E402,F401
 from datum.tools import ops_project  # noqa: E402,F401
 from datum.tools import ops_sim_export  # noqa: E402,F401
+from datum.tools import ops_sizing  # noqa: E402,F401

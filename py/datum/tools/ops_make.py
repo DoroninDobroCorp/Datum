@@ -110,7 +110,8 @@ async def coupon(
 async def bom(project: Project) -> dict[str, Any]:
     def run():
         from datum.fab.cut_plan import plan
-        from datum.fab.stock import cut_rows, size_label
+        from datum.fab.sheet_plan import plan_sheets
+        from datum.fab.stock import cut_rows, size_label, when_label
 
         pr = open_project(project)
         if not pr.parts:
@@ -190,7 +191,7 @@ async def bom(project: Project) -> dict[str, Any]:
             for row in cut:
                 operation = f" · {row['operation']}" if row["operation"] else ""
                 lines.append(f"  {' / '.join(row['names'])} ×{row['count']} · {row['material']} · "
-                             f"{row['profile']} · {size_label(row)} мм{operation}")
+                             f"{row['profile']} · {size_label(row)} мм{operation} · {when_label(row)}")
         if hardware:
             lines += ["", "КРЕПЁЖ"] + [f"  {item} ×{qty}" for item, qty in hardware.items()]
         cut_plan = plan(pr, cut)
@@ -198,13 +199,31 @@ async def bom(project: Project) -> dict[str, Any]:
             lines += ["", f"ПО ОСТАТКАМ (пропил {cut_plan['kerf_mm']:g} мм, "
                       f"торцовка {cut_plan['trim_mm']:g} мм на заготовку)"]
             for board in cut_plan["boards"]:
-                cuts = ", ".join(f"{c['name']} {c['length_mm']:g} мм" for c in board["cuts"])
+                cuts = ", ".join(f"{c['name']} {c['length_mm']:g} мм"
+                                 + (" (не пилить заранее)" if c["on_site"] else "")
+                                 for c in board["cuts"])
                 lines.append(f"  {board['id']} · {cuts} · остаток {board['left_mm']:g} мм")
             for item in cut_plan["missing"]:
                 lines.append(f"  нет измеренной доски для {item['name']} · {item['source']} · "
-                             f"{item['length_mm']:g} мм")
+                             f"{item['length_mm']:g} мм"
+                             + (" (не пилить заранее)" if item["on_site"] else ""))
+        sheet_plan = plan_sheets(pr, cut)
+        if sheet_plan:
+            lines += ["", f"РАСКРОЙ ЛИСТОВ 2D (пропил {sheet_plan['kerf_mm']:g} мм, "
+                      f"обрезка кромок {sheet_plan['trim_mm']:g} мм)"]
+            for sh in sheet_plan["sheets"]:
+                cuts = ", ".join(
+                    f"{c['name']} {c['length_mm']:g}×{c['width_mm']:g} мм"
+                    + (" (повернуто)" if c["rotated"] else "")
+                    for c in sh["cuts"]
+                )
+                lines.append(f"  {sh['id']} ({sh['length_mm']:g}×{sh['width_mm']:g}×{sh['thickness_mm']:g} мм, "
+                             f"исп. {sh['utilization_pct']:.1f} %) · {cuts}")
+            for item in sheet_plan["missing"]:
+                lines.append(f"  нет листа для {item['name']} · {item['source']} · "
+                             f"{item['length_mm']:g}×{item['width_mm']:g} мм")
         return {"printed": rows, "bought": bought, "cut": cut, "hardware": hardware,
-                "cut_plan": cut_plan,
+                "cut_plan": cut_plan, "sheet_plan": sheet_plan,
                 "broken": broken, "suspect": showy,
                 "plastic_g": round(total, 1), "report": "\n".join(lines).lstrip()}
 

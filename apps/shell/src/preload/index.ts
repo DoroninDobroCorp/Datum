@@ -5,6 +5,7 @@
  * проекта, и чем меньше ему доступно, тем меньше цена ошибки в нём.
  */
 import { contextBridge, ipcRenderer } from "electron";
+import type { AgentProvider } from "../main/agent";
 
 /**
  * Вызов открытия проекта с вестью «открываю <имя>»: проект открывается в том
@@ -77,13 +78,13 @@ contextBridge.exposeInMainWorld("datum", {
    */
   agent: {
     /** backlog — хвост вывода, если claude уже работал (окно перезагрузилось). */
-    start: (cols: number, rows: number, provider: "codex" | "claude") =>
+    start: (cols: number, rows: number, provider: AgentProvider) =>
       ipcRenderer.invoke("datum:agent:start", { cols, rows, provider }) as Promise<
         { ok: true; backlog?: string } | { ok: false; error: string }
       >,
     /** Работает ли claude — чтобы перезагруженное окно подключилось к нему. */
     status: () => ipcRenderer.invoke("datum:agent:status") as Promise<
-      { running: boolean; provider: "codex" | "claude" | null }
+      { running: boolean; provider: AgentProvider | null }
     >,
     /** Размер контекста идущего claude (токенов на последнем ходе) или null. */
     context: () =>

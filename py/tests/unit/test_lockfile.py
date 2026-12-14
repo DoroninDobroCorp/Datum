@@ -20,7 +20,7 @@ LOCK = ROOT / "requirements.lock"
 
 #: Наборы, которые входят в замок. `brep` не входит нарочно: это 2 ГБ OCCT,
 #: и он опционален — см. docs/security.md.
-LOCKED_EXTRAS = ("server", "mcp", "mesh", "sim", "dev")
+LOCKED_EXTRAS = ("server", "mcp", "mesh", "sim", "structural", "dev")
 
 
 def _name(requirement: str) -> str:
@@ -62,7 +62,7 @@ def test_every_declared_dependency_is_locked(declared, locked):
     assert not missing, (
         f"объявлены, но не зафиксированы: {missing}. Пересоберите замок: "
         f"pip-compile --generate-hashes --strip-extras "
-        f"--extra server --extra mcp --extra mesh --extra dev "
+        f"--extra server --extra mcp --extra mesh --extra sim --extra structural --extra dev "
         f"-o requirements.lock pyproject.toml")
 
 

@@ -55,6 +55,7 @@ BASELINE: dict[str, dict] = {
     "fem_verify": dict(modulus=2000.0, poisson=0.35),
     "fem_solve": dict(part="крышка", modulus=2000.0, force=1.0, fixed="x_min",
                       load="x_max", along="-Z"),
+    "fem_contact_solve": dict(part="крышка", force=[0.0, 0.0, -50.0]),
     "snapshot_create": dict(tag="проба", overrides={"CASE_H": 21.0}),
     "measure_parts": dict(a="крышка", b="корпус"),
     "measure_probe": dict(part="крышка", point=[30.0, 20.0, 40.0],

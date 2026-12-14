@@ -7,6 +7,8 @@ from math import isfinite
 
 import yaml
 
+from datum.fab.stock import ON_SITE_RESERVE_MM
+
 
 def _mm(value, field: str, minimum: float = 0.0) -> float:
     if type(value) not in (int, float) or not isfinite(value) or value < minimum:
@@ -15,22 +17,32 @@ def _mm(value, field: str, minimum: float = 0.0) -> float:
 
 
 def plan(project, rows: list[dict]) -> dict | None:
-    requirements: dict[str, list[tuple[str, dict]]] = defaultdict(list)
+    """Резы по доскам. Деталь «по месту» занимает место по расчётной длине плюс запас
+    ON_SITE_RESERVE_MM и помечается: режут её на шаге сборки, а не заранее."""
+    requirements: dict[str, list[tuple[str, dict, bool]]] = defaultdict(list)
     for row in rows:
         if row["source"]:
             requirements[row["source"]].extend(
-                (name, row["dimensions_mm"]) for name in row["names"])
+                (name, row["dimensions_mm"], bool(row["on_site"])) for name in row["names"])
     if not requirements:
         return None
     path = project.root / "data" / "stock.yaml"
     raw = yaml.safe_load(path.read_text(encoding="utf-8")) if path.is_file() else {}
-    if not isinstance(raw, dict) or set(raw) - {"kerf_mm", "trim_mm", "sections"}:
-        raise ValueError("stock.yaml: ожидаются kerf_mm, trim_mm и sections")
+    if not isinstance(raw, dict) or set(raw) - {"kerf_mm", "trim_mm", "sections", "sheets"}:
+        raise ValueError("stock.yaml: ожидаются kerf_mm, trim_mm, sections и/или sheets")
     kerf = _mm(raw.get("kerf_mm", 3), "kerf_mm")
     trim = _mm(raw.get("trim_mm", 0), "trim_mm")
     sections = raw.get("sections", {})
+    sheets_raw = raw.get("sheets", {}) or {}
     if not isinstance(sections, dict):
         raise ValueError("stock.yaml: sections — словарь сечений")
+    # Источники, объявленные в `sheets`, обрабатываются 2D-раскроем (`sheet_plan.py`), а не 1D.
+    requirements = {
+        src: items for src, items in requirements.items()
+        if not (src in sheets_raw and src not in sections)
+    }
+    if not requirements:
+        return None
     used, missing = [], []
     for source, parts in requirements.items():
         boards = []
@@ -58,17 +70,21 @@ def plan(project, rows: list[dict]) -> dict | None:
                                "left_mm": max(0.0, length - trim), "cuts": []})
         # Длинные резы первыми. Уже начатые доски используем перед новыми,
         # при равенстве начинаем с самого короткого подходящего остатка.
-        for name, dimensions in sorted(parts, key=lambda item: (-item[1]["длина"], item[0])):
-            length = dimensions["длина"]
+        # Деталь по месту отводит расчётную длину плюс запас на подрезку по замеру.
+        reserved = [(name, dimensions, on_site,
+                     dimensions["длина"] + (ON_SITE_RESERVE_MM if on_site else 0.0))
+                    for name, dimensions, on_site in parts]
+        for name, dimensions, on_site, length in sorted(reserved, key=lambda item: (-item[3], item[0])):
             required = length + kerf
             fits = [board for board in boards if board["left_mm"] + 1e-7 >= required
                     and board["width_mm"] >= dimensions["ширина"]
                     and board["thickness_mm"] >= dimensions["толщина"]]
             if not fits:
-                missing.append({"source": source, "name": name, "length_mm": length})
+                missing.append({"source": source, "name": name,
+                                "length_mm": length, "on_site": on_site})
                 continue
             board = min(fits, key=lambda b: (not b["cuts"], b["left_mm"], b["id"]))
-            board["cuts"].append({"name": name, "length_mm": length})
+            board["cuts"].append({"name": name, "length_mm": length, "on_site": on_site})
             board["left_mm"] = max(0.0, board["left_mm"] - required)
         used.extend(b for b in boards if b["cuts"])
     return {"kerf_mm": kerf, "trim_mm": trim, "boards": used, "missing": missing}

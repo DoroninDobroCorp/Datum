@@ -27,6 +27,7 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 
 from datum.fem.model import Bar, FemError, Material
+from datum.fem.orthotropic import OrthotropicMaterial
 
 __all__ = ["Solution", "tension", "pure_bending", "tip_load", "guided_deflection",
            "Divisions"]
@@ -134,22 +135,47 @@ def _pieces(bar: Bar, divisions: Divisions):
 STIFFNESS_CHUNK = 4000
 
 
-def _stiffness(basis, material: Material):
+def _stiffness(basis, material: Material | OrthotropicMaterial):
     """Матрица жёсткости — пакетно, той же квадратурой и нумерацией, что `asm`.
 
-    `skfem.asm` собирает питоновским циклом по парам функций формы (у P2 — 900 пар),
-    на одном ядре: плечо руки (31.5 тыс. тетраэдров) — 73 с, и `nthreads` не
-    помогал (81 с). Здесь те же интегралы — одним произведением матриц по всем
-    элементам сразу (BLAS, все ядра). Совпадение с `asm` держит тест."""
+    Поддерживает как изотропный `Material`, так и 3D-ортотропный `OrthotropicMaterial`
+    через тензор жёсткости Фойгта C (6×6) с BLAS-ускорением и чанками по `STIFFNESS_CHUNK`.
+    Совпадение с `asm` и с изотропной формулой держит тест."""
     import scipy.sparse as sp
 
-    lam, mu = material.lame
     n_loc = len(basis.basis)
     dx = basis.dx                                            # элементы×точки
     E, Q = dx.shape
     grads = [np.asarray(basis.basis[i][0].grad) for i in range(n_loc)]   # 3×3×E×Q
     dofs = basis.element_dofs                                # i×E
     rows, cols, vals = [], [], []
+
+    if isinstance(material, OrthotropicMaterial):
+        C = material.stiffness_voigt()                       # 6×6 симметричная
+        for s0 in range(0, E, STIFFNESS_CHUNK):
+            sl = slice(s0, min(s0 + STIFFNESS_CHUNK, E))
+            e_n = sl.stop - sl.start
+            ev = np.empty((e_n, n_loc, Q, 6), dtype=float)
+            for i, g in enumerate(grads):
+                gi = g[:, :, sl, :]
+                # Инженерный вектор деформаций Фойгта: [ε_xx, ε_yy, ε_zz, 2ε_yz, 2ε_xz, 2ε_xy].
+                ev[:, i, :, 0] = gi[0, 0]
+                ev[:, i, :, 1] = gi[1, 1]
+                ev[:, i, :, 2] = gi[2, 2]
+                ev[:, i, :, 3] = gi[1, 2] + gi[2, 1]
+                ev[:, i, :, 4] = gi[0, 2] + gi[2, 0]
+                ev[:, i, :, 5] = gi[0, 1] + gi[1, 0]
+            sv = np.matmul(ev, C.T)
+            sv *= dx[sl][:, None, :, None]
+            ke = np.matmul(sv.reshape(e_n, n_loc, Q * 6), ev.reshape(e_n, n_loc, Q * 6).swapaxes(1, 2))
+            d_e = dofs[:, sl].T
+            rows.append(np.broadcast_to(d_e[:, :, None], ke.shape).ravel())
+            cols.append(np.broadcast_to(d_e[:, None, :], ke.shape).ravel())
+            vals.append(ke.ravel())
+        rows, cols, vals = np.concatenate(rows), np.concatenate(cols), np.concatenate(vals)
+        return sp.coo_matrix((vals, (rows, cols)), shape=(basis.N, basis.N)).tocsr()
+
+    lam, mu = material.lame
     # Кусками по элементам: целиком промежуточные массивы плеча руки — 1.5 ГБ.
     for s0 in range(0, E, STIFFNESS_CHUNK):
         sl = slice(s0, min(s0 + STIFFNESS_CHUNK, E))
@@ -224,9 +250,46 @@ def spd_factor(A):
         upper = sp.triu(A, format="csr")
         upper.sort_indices()
         return _PardisoFactor(pardiso, upper)
+    # На macOS ARM64 (где MKL PARDISO нет) для крупных сеток (> 50 тыс. DOF) пробуем
+    # предобусловленный метод сопряжённых градиентов с автоматическим фолбэком на SuperLU.
+    if A.shape[0] > 50_000:
+        return _LargeSpdSolver(A.tocsr())
     lu = splu(A.tocsc(), permc_spec="MMD_AT_PLUS_A", diag_pivot_thresh=0.0,
               options={"SymmetricMode": True})
     return lu.solve
+
+
+class _LargeSpdSolver:
+    """Предобусловленный CG (Якоби или pyamg) для крупных систем на macOS ARM64 с фолбэком на SuperLU."""
+
+    def __init__(self, A_csr) -> None:
+        self.A = A_csr
+        self._lu = None
+
+    def __call__(self, b):
+        from scipy.sparse.linalg import LinearOperator, cg, splu
+
+        b = np.asarray(b, dtype=np.float64)
+        n = self.A.shape[0]
+        M = None
+        try:
+            import pyamg
+
+            ml = pyamg.smoothed_aggregation_solver(self.A)
+            M = ml.aspreconditioner()
+        except Exception:
+            diag = np.maximum(self.A.diagonal(), 1e-12)
+            M = LinearOperator((n, n), matvec=lambda x: x / diag, dtype=np.float64)
+
+        x, info = cg(self.A, b, rtol=1e-9, maxiter=2000, M=M)
+        if info == 0:
+            rel = float(np.linalg.norm(self.A @ x - b) / max(np.linalg.norm(b), 1e-30))
+            if rel <= 1e-8:
+                return x
+        if self._lu is None:
+            self._lu = splu(self.A.tocsc(), permc_spec="MMD_AT_PLUS_A", diag_pivot_thresh=0.0,
+                            options={"SymmetricMode": True})
+        return self._lu.solve(b)
 
 
 class _PardisoFactor:

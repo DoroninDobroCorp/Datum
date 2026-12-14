@@ -1,0 +1,40 @@
+use_class: light_domestic
+service_duration: long_term
+target_safety_factor: 1.5
+safety_factor_band: [1.35, 1.85]
+max_deflection_ratio: 250
+
+cases:
+  - id: рабочая_полка
+    title: Равномерная загрузка настольной полки предметами
+    kind: service
+    required_safety: 1.5
+    loads:
+      - target: "@Полка"
+        face: z_max
+        distribution: uniform
+        force_n: "${expr: PAYLOAD_KG * 9.81}"
+        direction: "-Z"
+
+  - id: опирание_рукой_сбоку
+    title: Случайное опирание рукой на передний край с боковым усилием (racking)
+    kind: accidental
+    required_safety: 1.25
+    loads:
+      - target: "@Полка"
+        region: [0, 0, 70, 360, 45, 90]
+        distribution: patch
+        force_n: "${params.HAND_LEAN_N}"
+        direction: [0.20, 0.0, -1.0]
+
+supports:
+  - targets: ["@Левая опора", "@Правая опора"]
+    face: z_min
+    condition: resting_friction
+    friction: "${params.TABLE_MU}"
+
+sizing_lock:
+  Левая опора: "пилим из имеющегося в мастерской подтверждённого остатка бруска A1 (38×70 мм)"
+  Правая опора: "пилим из имеющегося в мастерской подтверждённого остатка бруска A1 (38×70 мм)"
+  Полка: "пилим из имеющегося остатка берёзовой фанеры S1 (18 мм)"
+  Задний бортик: "стандартный стальной уголок 25×25×2 мм из наличия"

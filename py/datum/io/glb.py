@@ -35,7 +35,7 @@ import struct
 
 import numpy as np
 
-__all__ = ["solid_to_glb", "mesh_to_glb", "links_to_glb", "GLB_WRITER_VERSION",
+__all__ = ["solid_to_glb", "mesh_to_glb", "links_to_glb", "nodes_to_glb", "GLB_WRITER_VERSION",
            "DEFAULT_COLOR"]
 
 #: Версия писателя. Входит в ключ кеша артефактов: поправили формат — старые
@@ -188,6 +188,112 @@ def mesh_to_glb(verts, faces, *, color: str | None = None, name: str = "",
     payload += b" " * _pad(len(payload))      # JSON добивается ПРОБЕЛАМИ
     binary = b"".join(chunks)                 # BIN — нулями, это уже сделано выше
 
+    total = 12 + 8 + len(payload) + 8 + len(binary)
+    return b"".join([
+        struct.pack("<III", _MAGIC, 2, total),
+        struct.pack("<II", len(payload), _JSON_CHUNK), payload,
+        struct.pack("<II", len(binary), _BIN_CHUNK), binary,
+    ])
+
+
+def nodes_to_glb(scene_nodes: list[dict], *, root_name: str = "сборка") -> bytes:
+    """Многоузловой GLB в координатах Datum (Z вверх, мм) для интерактивной 3D-инструкции.
+
+    Каждый элемент `scene_nodes` — словарь:
+      - `name`: уникальное имя узла (`str`)
+      - `verts`: вершины `(N, 3)` float32, мм
+      - `faces`: треугольники `(M, 3)` int
+      - `color`: hex-цвет `#RRGGBB`
+      - `opacity`: 0..1 (по умолчанию 1.0; при < 0.999 ставится `alphaMode: "BLEND"`)
+      - `metallic`: 0..1 (по умолчанию 0.0)
+      - `roughness`: 0..1 (по умолчанию 0.72)
+      - `double_sided`: bool (по умолчанию False)
+      - `extras`: произвольный JSON-словарь метаданных узла (SKU, шаг, тип крепежа и т. д.)
+    """
+    chunks: list[bytes] = []
+    views: list[dict] = []
+    accessors: list[dict] = []
+    offset = 0
+
+    def add(data: np.ndarray, kind: str, component: int, *, target: int | None = None,
+            bounds: bool = False) -> int:
+        nonlocal offset
+        raw = np.ascontiguousarray(data).tobytes()
+        view = {"buffer": 0, "byteOffset": offset, "byteLength": len(raw)}
+        if target is not None:
+            view["target"] = target
+        views.append(view)
+        chunks.append(raw)
+        offset += len(raw)
+        gap = _pad(offset)
+        if gap:
+            chunks.append(b"\0" * gap)
+            offset += gap
+        accessor: dict = {"bufferView": len(views) - 1, "componentType": component,
+                          "count": int(len(data)), "type": kind}
+        if bounds and len(data):
+            accessor["min"] = np.atleast_1d(data.min(axis=0)).astype(float).tolist()
+            accessor["max"] = np.atleast_1d(data.max(axis=0)).astype(float).tolist()
+        accessors.append(accessor)
+        return len(accessors) - 1
+
+    nodes: list[dict] = [{"name": root_name, "children": []}]
+    meshes: list[dict] = []
+    materials: list[dict] = []
+
+    for item in scene_nodes:
+        label = str(item.get("name") or f"node_{len(nodes)}")
+        positions = np.asarray(item["verts"], dtype=np.float32).reshape(-1, 3)
+        triangles = np.asarray(item["faces"], dtype=np.int64).reshape(-1)
+        if positions.size == 0 or triangles.size == 0:
+            continue
+        if len(positions) <= 0xFFFF:
+            index = add(triangles.astype(np.uint16), "SCALAR", _UINT16, target=_ELEMENT_ARRAY_BUFFER)
+        else:
+            index = add(triangles.astype(np.uint32), "SCALAR", _UINT32, target=_ELEMENT_ARRAY_BUFFER)
+        position = add(positions, "VEC3", _FLOAT32, target=_ARRAY_BUFFER, bounds=True)
+
+        rgba = _color_factor(item.get("color"))
+        opacity = float(item.get("opacity", 1.0))
+        rgba[3] = round(max(0.0, min(1.0, opacity)), 4)
+        mat_dict: dict = {
+            "name": label,
+            "doubleSided": bool(item.get("double_sided", False)),
+            "pbrMetallicRoughness": {
+                "baseColorFactor": rgba,
+                "metallicFactor": round(float(item.get("metallic", 0.0)), 3),
+                "roughnessFactor": round(float(item.get("roughness", 0.72)), 3),
+            },
+        }
+        if opacity < 0.999:
+            mat_dict["alphaMode"] = "BLEND"
+        materials.append(mat_dict)
+        meshes.append({
+            "name": label,
+            "primitives": [{"attributes": {"POSITION": position}, "indices": index,
+                            "material": len(materials) - 1}],
+        })
+        node_dict: dict = {"name": label, "mesh": len(meshes) - 1}
+        extras = dict(item["extras"]) if item.get("extras") else {}
+        extras.setdefault("node_id", label)
+        node_dict["extras"] = extras
+        nodes[0]["children"].append(len(nodes))
+        nodes.append(node_dict)
+
+    gltf: dict = {
+        "asset": {"version": "2.0", "generator": f"Datum GLB {GLB_WRITER_VERSION}"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": nodes,
+        "meshes": meshes,
+        "materials": materials,
+        "accessors": accessors,
+        "bufferViews": views,
+        "buffers": [{"byteLength": offset}],
+    }
+    payload = json.dumps(gltf, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    payload += b" " * _pad(len(payload))
+    binary = b"".join(chunks)
     total = 12 + 8 + len(payload) + 8 + len(binary)
     return b"".join([
         struct.pack("<III", _MAGIC, 2, total),

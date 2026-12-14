@@ -75,6 +75,29 @@ describe("агент", () => {
     expect(sessionFiles()).toEqual([]);
   });
 
+  it("запускает Gemini только для привязанной копии проекта и без проброса SSH", () => {
+    process.env.XDG_CONFIG_HOME = runtime;
+    const config = path.join(runtime, "datum");
+    fs.mkdirSync(config);
+    fs.writeFileSync(path.join(config, "agy-projects.json"), JSON.stringify({
+      [endpoint.project]: { host: "server", directory: "/home/agy/work/furniture", model: "gemini-4-carbon-high" },
+      "/tmp/invalid": { host: "-F", directory: "/home/agy/work/furniture", model: "gemini-4-carbon-high" },
+    }));
+    const agent = new Agent();
+    for (const project of ["/tmp/other", "/tmp/invalid"]) {
+      expect(agent.start({ ...endpoint, project }, size, () => {}, () => {}, "agy").ok).toBe(false);
+    }
+    expect(spawned).toHaveLength(0);
+    expect(agent.start({ ...endpoint, token: "test-secret" }, size, () => {}, () => {}, "agy").ok).toBe(true);
+    expect(agent.activeProvider).toBe("agy");
+    const [{ args }] = spawned;
+    expect(args).toContain("ClearAllForwardings=yes");
+    expect(args).toContain("-a");
+    expect(args.at(-1)).toContain("cd -- /home/agy/work/furniture && exec agy --model gemini-4-carbon-high");
+    expect(args.join(" ")).not.toContain("test-secret");
+    expect(sessionFiles()).toEqual(["agy-projects.json"]);
+  });
+
   it("поздний выход остановленного claude не трогает новый", () => {
     const agent = new Agent();
     const exits: number[] = [];

@@ -71,7 +71,7 @@ def datum_digest() -> str:
                 continue
             h.update(str(f.relative_to(root)).encode("utf-8") + b"\0" + f.read_bytes() + b"\0")
         for package in ("manifold3d", "numpy", "scipy", "shapely", "trimesh", "scikit-fem",
-                        "mujoco-core", "pypardiso", "fonttools", "uharfbuzz"):
+                        "mujoco-core", "pypardiso", "PyNiteFEA", "rectpack", "fonttools", "uharfbuzz"):
             try:
                 h.update(f"{package}={version(package)};".encode("ascii"))
             except PackageNotFoundError:

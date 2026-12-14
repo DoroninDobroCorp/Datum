@@ -76,6 +76,13 @@ from typing import Any
 
 import yaml
 
+from datum.doc.connections import (
+    Connection,
+    ConnectionError,
+    FASTENER_KINDS,
+    parse_connections,
+)
+
 __all__ = ["Assembly", "Step", "Joint", "AssemblyError"]
 
 #: Направления, которые понимает `assembly_path`. Список продублирован здесь
@@ -98,9 +105,12 @@ METHODS = ("rigid", "snap")
 
 #: Ключи уточнений, общие и особые для каждого способа.
 COMMON_KEYS = frozenset({"insert", "distance", "method", "instructions", "tools",
-                         "hardware", "verify", "view", "frame"})
+                         "hardware", "connections", "verify", "view", "frame",
+                         "work_pose", "work_scope", "work_image"})
 RIGID_KEYS = frozenset({"tolerance"})
 SNAP_KEYS = frozenset({"snap_vol"})
+
+WORK_POSES = ("upright", "left-down", "right-down", "front-down", "rear-down")
 
 #: Ключи верхнего уровня. Незнакомый отвергается: `joint:` вместо `joints:`
 #: иначе молча не значил бы ничего, и подвижное звено осталось бы непроверенным.
@@ -135,9 +145,13 @@ class Step:
     instructions: tuple[str, ...] = ()
     tools: tuple[str, ...] = ()
     hardware: dict[str, int] = field(default_factory=dict)
+    connections: tuple[Connection, ...] = ()
     verify: str = ""
     view: str = "front-right"
     frame: str = "assembly"
+    work_pose: str = "upright"
+    work_scope: str = ""
+    work_image: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -211,7 +225,18 @@ class Assembly:
                 f"{unknown}. Добавьте их в order или уберите уточнения — "
                 f"иначе они молча ни на что не влияют")
 
-        steps = {name: _step(name, parts_raw.get(name) or {}, where) for name in order}
+        steps = {name: _step(name, parts_raw.get(name) or {}, order, where) for name in order}
+
+        # Глобальная уникальность Connection.id между всеми шагами сборки (нужно для GLB и проверок).
+        seen_conn_ids: dict[str, str] = {}
+        for pname in order:
+            for c in steps[pname].connections:
+                if c.id in seen_conn_ids:
+                    raise AssemblyError(
+                        f"{where}: повторяющийся id соединения {c.id!r} в шагах "
+                        f"{seen_conn_ids[c.id]!r} и {pname!r} — дайте им разные имена"
+                    )
+                seen_conn_ids[c.id] = pname
 
         explode = raw.get("explode", {}) or {}
         if not isinstance(explode, dict):
@@ -236,10 +261,39 @@ class Assembly:
         return not self.order
 
     def hardware_totals(self) -> dict[str, int]:
+        """Суммарная ведомость крепежа по всем шагам (`hardware` + `connections`).
+
+        Если на одном и том же шаге позиция указана и в `hardware`, и в `connections`
+        под тем же именем, берётся максимум, чтобы не удвоить количество.
+        """
         totals: Counter[str] = Counter()
         for step in self.steps.values():
-            totals.update(step.hardware)
+            step_counts: Counter[str] = Counter(step.hardware)
+            conn_counts: Counter[str] = Counter()
+            for conn in step.connections:
+                if conn.kind in FASTENER_KINDS:
+                    conn_counts[conn.hardware_label] += conn.count
+            for label, qty in conn_counts.items():
+                if label in step_counts:
+                    step_counts[label] = max(step_counts[label], qty)
+                else:
+                    step_counts[label] = qty
+            totals.update(step_counts)
         return dict(totals)
+
+    def all_connections(self) -> tuple[Connection, ...]:
+        """Все структурированные соединения сборки в порядке шагов."""
+        out: list[Connection] = []
+        for name in self.order:
+            step = self.steps.get(name)
+            if step is not None:
+                out.extend(step.connections)
+        return tuple(out)
+
+    def connections_for(self, part_name: str) -> tuple[Connection, ...]:
+        """Соединения, объявленные на шаге установки `part_name`."""
+        step = self.steps.get(part_name)
+        return step.connections if step is not None else ()
 
     def unlisted(self, parts: list[str] | set[str]) -> list[str]:
         """Детали проекта, не попавшие в порядок сборки.
@@ -321,7 +375,7 @@ def _texts(raw: Any, field_name: str) -> tuple[str, ...]:
     return tuple(item.strip() for item in raw)
 
 
-def _step(name: str, raw: Any, where: str) -> Step:
+def _step(name: str, raw: Any, order: tuple[str, ...], where: str) -> Step:
     if not isinstance(raw, dict):
         raise AssemblyError(f"{where}: уточнения для {name!r} должны быть словарём")
 
@@ -381,15 +435,33 @@ def _step(name: str, raw: Any, where: str) -> Step:
         for item, count in hardware.items()
     ):
         raise AssemblyError(f"{where}: {name}.hardware — словарь крепёж → количество (целое > 0)")
+    try:
+        connections = parse_connections(name, raw.get("connections"), order, where)
+    except ConnectionError as e:
+        raise AssemblyError(str(e)) from e
     verify = raw.get("verify", "")
     if not isinstance(verify, str):
         raise AssemblyError(f"{where}: {name}.verify — текст проверки")
     view = raw.get("view", "front-right")
     frame = raw.get("frame", "assembly")
+    work_pose = raw.get("work_pose", "upright")
+    work_scope = raw.get("work_scope", "")
+    work_image = raw.get("work_image", "")
     if view not in ("front-right", "rear-left"):
         raise AssemblyError(f"{where}: {name}.view — front-right или rear-left")
     if frame not in ("assembly", "step"):
         raise AssemblyError(f"{where}: {name}.frame — assembly или step")
+    if work_pose not in WORK_POSES:
+        raise AssemblyError(f"{where}: {name}.work_pose — {', '.join(WORK_POSES)}")
+    if not isinstance(work_scope, str) or (work_scope and any(
+        not segment.strip() or segment != segment.strip() for segment in work_scope.split("/")
+    )):
+        raise AssemblyError(f"{where}: {name}.work_scope — путь групп через /")
+    if not isinstance(work_image, str) or (work_image and (
+        Path(work_image).suffix.lower() != ".png" or "\\" in work_image
+        or any(segment in ("", ".", "..") for segment in work_image.split("/"))
+    )):
+        raise AssemblyError(f"{where}: {name}.work_image — путь к PNG внутри reference/")
 
     return Step(
         part=name,
@@ -401,9 +473,13 @@ def _step(name: str, raw: Any, where: str) -> Step:
         instructions=instructions,
         tools=tools,
         hardware=hardware,
+        connections=connections,
         verify=verify.strip(),
         view=view,
         frame=frame,
+        work_pose=work_pose,
+        work_scope=work_scope,
+        work_image=work_image,
     )
 
 

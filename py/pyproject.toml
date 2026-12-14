@@ -35,6 +35,8 @@ dependencies = [
     # кернинга из таблиц шрифта (GPOS/kern). Колёса без зависимостей под все
     # платформы; версия — в ключе кеша (`engine_digest`): от неё зависит форма.
     "uharfbuzz>=0.57,<0.58",
+    # 2D-раскрой листов (фанера, МДФ, ЛДСП, сталь) с гильотинными резами (Apache-2.0).
+    "rectpack>=0.2,<1",
 ]
 
 [project.optional-dependencies]
@@ -44,6 +46,11 @@ dependencies = [
 server = ["fastapi>=0.115", "uvicorn[standard]>=0.30", "websockets>=13",
           "watchfiles>=0.21"]
 mcp    = ["mcp>=1.2"]
+# Пространственный расчёт рам и пластин (Уровень 2, MIT).
+# Опционально `sectionproperties` не включается в замок по умолчанию, так как
+# его транзитивная зависимость `cytriangle` несёт LGPL-3.0; базовый расчёт
+# сечений выполняется собственным модулем по формулам Грина + Сен-Венана.
+structural = ["PyNiteFEA>=1.0"]
 brep   = ["build123d>=0.11", "cadquery-ocp-novtk>=7.9"]
 # Тетраэдральная сетка произвольного тела (fTetWild). Опция: без неё МКЭ
 # считает только призматический брус, и `tetmesh` честно говорит, что мешера
@@ -74,6 +81,6 @@ datum = "datum.cli:main"
 where = ["."]
 include = ["datum*"]
 
-# Встроенные шрифты надписей (DejaVu Sans) — данные пакета, не модуль.
+# Встроенные шрифты надписей (DejaVu Sans) и автономный 3D-плеер инструкции — данные пакета.
 [tool.setuptools.package-data]
-datum = ["assets/fonts/*"]
+datum = ["assets/fonts/*", "assets/guide/*"]

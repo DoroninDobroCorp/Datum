@@ -31,9 +31,10 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from datum.fem.model import FemError, Material
+from datum.fem.orthotropic import OrthotropicMaterial
 
-__all__ = ["Patch", "StressSolution", "solve_loads", "tie_pairs", "von_mises", "boundary_triangles",
-           "facet_centroids", "components"]
+__all__ = ["Patch", "StressSolution", "solve_loads", "tie_pairs", "connection_ties",
+           "von_mises", "boundary_triangles", "facet_centroids", "components"]
 
 
 @dataclass(frozen=True)
@@ -224,9 +225,136 @@ def tie_pairs(mesh, gap: float) -> np.ndarray:
     return np.concatenate(out) if out else np.zeros((0, 2), np.int64)
 
 
-def solve_loads(tetmesh, material: Material, *, fixed: np.ndarray, patches: list[Patch],
+def connection_ties(
+    mesh,
+    connections,
+    *,
+    gap: float = 1.0,
+    default_k_ser: float = 1500.0,
+    glue_k_per_pair: float = 2000.0,
+    k_ser_by_id: dict[str, float] | None = None,
+    glue_boxes: dict[str, tuple[tuple[float, float, float], tuple[float, float, float]]] | None = None,
+    part_solids: dict[str, Any] | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Локальные упругие связи между деталями ТОЛЬКО в точках крепежа и пятнах клея.
+
+    Вместо сплошной склейки всех касающихся граней (`tie_pairs`) связывает узлы
+    соседних кусков сетки:
+      * для метизов (`screw`, `bolt`, `dowel`, `nail`, `confirmate`) — только внутри
+        цилиндрической зоны вокруг каждой точки крепления радиусом `1.5 * head_d_mm`,
+        нормируя жёсткость пружин так, чтобы их сумма на одном метизе равнялась `K_ser`;
+      * для объявленного клея (`kind == "glue"`) — только внутри габарита пятна контакта
+        конкретной пары `(c.part, c.against)` (из `glue_boxes` или `part_solids`), либо
+        по всем касающимся узлам, только если в сетке не более 2 деталей.
+
+    Возвращает `(pairs: (k, 2) int64, k_per_pair: (k,) float64)`.
+    """
+    from scipy.sparse import csr_matrix
+    from scipy.sparse.csgraph import connected_components
+
+    from datum.doc.connections import FASTENER_KINDS, axis_vector
+
+    base_pairs = tie_pairs(mesh, gap=gap)
+    if len(base_pairs) == 0 or not connections:
+        return np.zeros((0, 2), np.int64), np.zeros((0,), dtype=float)
+
+    pts = mesh.p.T
+    mid_pts = 0.5 * (pts[base_pairs[:, 0]] + pts[base_pairs[:, 1]])
+    k_map = k_ser_by_id or {}
+    gboxes = glue_boxes or {}
+    solids = part_solids or {}
+
+    t = mesh.t
+    n_pts = mesh.p.shape[1]
+    edges_i = np.concatenate([t[0], t[1], t[2], t[0], t[1], t[2]])
+    edges_j = np.concatenate([t[1], t[2], t[0], t[3], t[3], t[3]])
+    adj = csr_matrix((np.ones(len(edges_i)), (edges_i, edges_j)), shape=(n_pts, n_pts))
+    n_comp, _ = connected_components(adj + adj.T, directed=False)
+
+    chosen_pairs: list[np.ndarray] = []
+    chosen_k: list[np.ndarray] = []
+
+    for c in connections:
+        if getattr(c, "kind", "") != "glue":
+            continue
+        cid = getattr(c, "id", "")
+        box_bounds = gboxes.get(cid)
+        if box_bounds is None and solids:
+            p_a = solids.get(getattr(c, "part", ""))
+            p_b = solids.get(getattr(c, "against", ""))
+            if p_a is not None and p_b is not None:
+                from datum.checks.joints import find_contact_patch
+                patch = find_contact_patch(p_a, p_b, gap=max(gap, 0.6))
+                if patch is not None and not patch.polygon.is_empty:
+                    minu, minv, maxu, maxv = patch.polygon.bounds
+                    pc = patch.plane_coord
+                    pad = max(gap, 1.0)
+                    if patch.plane_axis == 0:
+                        box_bounds = ((pc - pad, minu - pad, minv - pad), (pc + pad, maxu + pad, maxv + pad))
+                    elif patch.plane_axis == 1:
+                        box_bounds = ((minu - pad, pc - pad, minv - pad), (maxu + pad, pc + pad, maxv + pad))
+                    else:
+                        box_bounds = ((minu - pad, minv - pad, pc - pad), (maxu + pad, maxv + pad, pc + pad))
+
+        if box_bounds is not None:
+            lo_b = np.asarray(box_bounds[0], dtype=float)
+            hi_b = np.asarray(box_bounds[1], dtype=float)
+            mask = np.all((mid_pts >= lo_b) & (mid_pts <= hi_b), axis=1)
+            if np.any(mask):
+                sub = base_pairs[mask]
+                chosen_pairs.append(sub)
+                chosen_k.append(np.full(len(sub), float(glue_k_per_pair), dtype=float))
+        elif n_comp <= 2:
+            chosen_pairs.append(base_pairs)
+            chosen_k.append(np.full(len(base_pairs), float(glue_k_per_pair), dtype=float))
+        else:
+            raise ValueError(
+                f"клеевое соединение {cid!r} в сборке из {n_comp} деталей требует `glue_boxes` "
+                f"или `part_solids`, чтобы не склеить несклеенные стыки других деталей"
+            )
+
+    for c in connections:
+        if getattr(c, "kind", "") not in FASTENER_KINDS:
+            continue
+        fspec = getattr(c, "fastener", None)
+        if fspec is None or not getattr(c, "positions", None):
+            continue
+        d_out = float(fspec.d_outer_mm)
+        head_d = float(fspec.head_d_mm) if fspec.head_d_mm is not None else 2.0 * d_out
+        radius = max(1.5 * head_d, 6.0)
+        length = float(fspec.length_mm)
+        av = np.asarray(axis_vector(c.axis), dtype=float) if c.axis is not None else np.array([0.0, 0.0, -1.0])
+        k_ser = float(k_map.get(c.id, default_k_ser))
+
+        for pos in c.positions:
+            p0 = np.asarray(pos, dtype=float)
+            rel = mid_pts - p0
+            along = rel @ av
+            perp = rel - np.outer(along, av)
+            r_dist = np.linalg.norm(perp, axis=1)
+            mask = (along >= -2.0) & (along <= length + 2.0) & (r_dist <= radius)
+            if not np.any(mask):
+                # Если шаг сетки грубее радиуса головки — берём ближайшую пару узлов к оси метиза.
+                idx_near = int(np.argmin(r_dist + np.maximum(0.0, -along) + np.maximum(0.0, along - length)))
+                if r_dist[idx_near] <= max(radius * 2.5, 20.0):
+                    mask = np.zeros(len(base_pairs), dtype=bool)
+                    mask[idx_near] = True
+            if np.any(mask):
+                sub = base_pairs[mask]
+                k_each = k_ser / float(len(sub))
+                chosen_pairs.append(sub)
+                chosen_k.append(np.full(len(sub), k_each, dtype=float))
+
+    if not chosen_pairs:
+        return np.zeros((0, 2), np.int64), np.zeros((0,), dtype=float)
+    return np.concatenate(chosen_pairs, axis=0), np.concatenate(chosen_k, axis=0)
+
+
+def solve_loads(tetmesh, material: Material | OrthotropicMaterial, *, fixed: np.ndarray,
+                patches: list[Patch],
                 body: tuple[np.ndarray, np.ndarray] | None = None,
-                ties: np.ndarray | None = None) -> StressSolution:
+                ties: np.ndarray | None = None,
+                tie_stiffness: np.ndarray | None = None) -> StressSolution:
     """Решить: грани `fixed` защемлены, пятна нагружены, по объёму — f = b0 + B·x.
 
     Каждый связный кусок сетки обязан иметь закреплённые грани: иначе система
@@ -253,14 +381,19 @@ def solve_loads(tetmesh, material: Material, *, fixed: np.ndarray, patches: list
 
         h = float(np.linalg.norm(tetmesh.points.max(0) - tetmesh.points.min(0))
                   * tetmesh.edge_relative)
-        k_tie = 10.0 * material.modulus * max(h, 1e-3)
+        if tie_stiffness is not None:
+            k_arr = np.asarray(tie_stiffness, dtype=float).ravel()
+            if len(k_arr) != len(ties):
+                raise FemError("длина tie_stiffness должна совпадать с числом пар ties")
+        else:
+            k_arr = np.full(len(ties), 10.0 * material.modulus * max(h, 1e-3), dtype=float)
         nd = basis.nodal_dofs
         rows, cols, vals = [], [], []
         for c in range(3):
             a, b = nd[c, ties[:, 0]], nd[c, ties[:, 1]]
             rows += [a, b, a, b]
             cols += [a, b, b, a]
-            vals += [np.full(len(a), k_tie)] * 2 + [np.full(len(a), -k_tie)] * 2
+            vals += [k_arr, k_arr, -k_arr, -k_arr]
         K = K + sp.coo_matrix((np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols))),
                               shape=K.shape).tocsr()
         # куски, связанные склейкой, держатся вместе
@@ -328,11 +461,14 @@ def solve_loads(tetmesh, material: Material, *, fixed: np.ndarray, patches: list
     Rv[np.arange(len(D)), comp[D]] = resid[D]
     rm = np.cross(loc[:, D].T, Rv).sum(axis=0)
 
-    lam, mu = material.lame
     field_ = basis.interpolate(u)
     eps = np.moveaxis(sym_grad(field_), [0, 1], [-2, -1])       # элементы×точки×3×3
-    tr = np.trace(eps, axis1=-2, axis2=-1)
-    sig = lam * tr[..., None, None] * np.eye(3) + 2 * mu * eps
+    if isinstance(material, OrthotropicMaterial):
+        sig = material.stress_from_strain(eps)
+    else:
+        lam, mu = material.lame
+        tr = np.trace(eps, axis1=-2, axis2=-1)
+        sig = lam * tr[..., None, None] * np.eye(3) + 2 * mu * eps
     vm = von_mises(sig)
     eig_e = np.linalg.eigvalsh(eps)
     eig_s = np.linalg.eigvalsh(sig)

@@ -29,8 +29,9 @@ import "@xterm/xterm/css/xterm.css";
 import { useDoc } from "../store/doc";
 import { useUi } from "../store/ui";
 
-type Provider = "codex" | "claude";
-const AGENT_LABEL = { codex: "Codex", claude: "Claude Code" } as const;
+const AGENT_LABEL = { codex: "Codex", claude: "Claude Code", agy: "Gemini (SSH)" } as const;
+type Provider = keyof typeof AGENT_LABEL;
+const providers: Provider[] = ["codex", "claude", "agy"];
 
 interface AgentBridge {
   start: (cols: number, rows: number, provider: Provider) =>
@@ -243,9 +244,9 @@ export function TerminalPanel({ visible }: { visible: boolean }) {
           <div className="agent-intro-text">
             <div className="agent-intro-title">Агент проекта</div>
             <div className="agent-intro-sub">
-              Codex или Claude Code в каталоге{" "}
+              Каталог проекта{" "}
               <code>{project.split("/").slice(-2).join("/") || "проекта"}</code>.
-              Сборки и проверки агента видны в окне Datum.
+              Gemini работает с привязанной серверной копией.
             </div>
           </div>
           <div className="agent-starts">
@@ -254,6 +255,9 @@ export function TerminalPanel({ visible }: { visible: boolean }) {
             </button>
             <button className="ghost" disabled={!available} onClick={() => setWanted("claude")}>
               Запустить Claude Code
+            </button>
+            <button className="ghost" disabled={!available} onClick={() => setWanted("agy")}>
+              Запустить Gemini (SSH)
             </button>
           </div>
         </div>
@@ -265,9 +269,11 @@ export function TerminalPanel({ visible }: { visible: boolean }) {
           <button className="ghost" onClick={() => launch(wanted)}>
             <RotateCcw size={13} /> Перезапустить
           </button>
-          <button className="ghost" onClick={() => launch(wanted === "codex" ? "claude" : "codex")}>
-            Запустить {AGENT_LABEL[wanted === "codex" ? "claude" : "codex"]}
-          </button>
+          {providers.filter((provider) => provider !== wanted).map((provider) => (
+            <button key={provider} className="ghost" onClick={() => launch(provider)}>
+              Запустить {AGENT_LABEL[provider]}
+            </button>
+          ))}
         </div>
       )}
       <div
